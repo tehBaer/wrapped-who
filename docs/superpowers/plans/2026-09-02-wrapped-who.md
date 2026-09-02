@@ -1869,7 +1869,11 @@ def playlist_read():
     # Look up only ids the roster has never named — a repeat read is one call.
     for entry in entries:
         uid = (entry.get("added_by") or {}).get("id")
-        if uid and uid not in names and uid not in game["players"]:
+        # Only adders with at least one playable item get a lookup — a friend
+        # whose sole entry is a local file is skipped entirely, and a call to
+        # name them would be a call for nothing.
+        if uid and uid not in names and uid not in game["players"] \
+                and g.track_from_item(entry) is not None:
             names[uid] = sp.user_display_name(uid) or uid
     players, skipped = g.group_items(entries, names, existing=game["players"])
     game.update({"players": players, "read_at": time.time(),
@@ -2592,20 +2596,27 @@ function render() {
   }
 }
 
-async function api(method, path, body) {
+async function request(method, path, body) {
+  // One request in flight at a time; a second tap while busy is dropped.
   if (busy) return null;
   busy = true; toast = ""; render();
   try {
     const r = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { toast = data.detail || `error ${r.status}`; return null; }
-    state = data;
     return data;
   } catch (e) {
     toast = "network error"; return null;
   } finally {
     busy = false; render();
   }
+}
+
+// Every game route answers with the whole state; adopt it as-is.
+async function api(method, path, body) {
+  const data = await request(method, path, body);
+  if (data) { state = data; render(); }
+  return data;
 }
 
 async function refresh() {
@@ -2624,8 +2635,9 @@ async function copyLink() {
 
 const actions = {
   login: async () => {
+    // /api/auth/start answers {auth_url}, not a state — hence request(), not api().
     const id = (document.getElementById("client-id") || {}).value || "";
-    const r = await api("POST", "/api/auth/start", { client_id: id.trim() });
+    const r = await request("POST", "/api/auth/start", { client_id: id.trim() });
     if (r && r.auth_url) window.location.href = r.auth_url;
   },
   create: () => api("POST", "/api/playlist", { name: (document.getElementById("playlist-name") || {}).value || "" }),
@@ -2656,30 +2668,12 @@ document.addEventListener("change", (ev) => {
   }
 });
 
-// Special case: /api/auth/start answers {auth_url}, not a state. Keep state intact.
-const _api = api;
-api = async function (method, path, body) {
-  if (path === "/api/auth/start") {
-    if (busy) return null;
-    busy = true; toast = ""; render();
-    try {
-      const r = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) { toast = data.detail || `error ${r.status}`; return null; }
-      return data;
-    } finally { busy = false; render(); }
-  }
-  return _api(method, path, body);
-};
-
 if (typeof window !== "undefined" && window.addEventListener) {
   window.addEventListener("load", refresh);
   // Coming back to the tab re-reads local state only — no Spotify call.
   window.addEventListener("focus", refresh);
 }
 ```
-
-Note for the executor: the `api` reassignment requires `let api`, so declare it as `let api = async function (...) {...}` rather than a function declaration. Restructure to `let api = async function api(method, path, body) { ... }` and keep the override below it.
 
 - [ ] **Step 6: Run the harness and the suite**
 
