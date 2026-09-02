@@ -1,0 +1,42 @@
+:root {
+  --bg: #121212; --card: #1e1e1e; --fg: #ededed; --muted: #9a9a9a;
+  --accent: #1db954; --accent-fg: #08210f; --danger: #e5484d; --line: #2c2c2c;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 17px; }
+main { max-width: 30rem; margin: 0 auto; padding: 1rem 1rem 5rem; min-height: 100dvh;
+  display: flex; flex-direction: column; gap: 1rem; }
+h1 { font-size: 1.1rem; font-weight: 600; margin: 0; color: var(--muted); letter-spacing: .02em; }
+.card { background: var(--card); border-radius: 14px; padding: 1rem; display: flex; flex-direction: column; gap: .75rem; }
+.card h2 { margin: 0; font-size: 1rem; font-weight: 600; }
+.muted { color: var(--muted); font-size: .9rem; }
+.error { color: var(--danger); font-size: .9rem; }
+.banner { background: #3a1a1c; color: #ffb4b7; border-radius: 10px; padding: .75rem 1rem; font-size: .95rem; }
+input[type=text] { width: 100%; font: inherit; padding: .8rem .9rem; border-radius: 10px;
+  border: 1px solid var(--line); background: #141414; color: var(--fg); }
+button { font: inherit; font-weight: 600; min-height: 56px; padding: 0 1.25rem; border: 0;
+  border-radius: 999px; background: #2a2a2a; color: var(--fg); width: 100%; }
+button.primary { background: var(--accent); color: var(--accent-fg); }
+button.huge { min-height: 84px; font-size: 1.35rem; }
+button.small { min-height: 44px; font-size: .95rem; width: auto; }
+button:disabled { opacity: .45; }
+.row { display: flex; gap: .75rem; align-items: center; }
+.row > * { flex: 1; }
+.roster { display: flex; flex-direction: column; gap: .5rem; }
+.player { display: grid; grid-template-columns: 1fr auto auto; gap: .5rem; align-items: center; }
+.player input { padding: .55rem .7rem; }
+.link { word-break: break-all; font-size: .9rem; color: var(--accent); }
+.round { align-items: center; text-align: center; padding: 2rem 1rem; gap: 1.25rem; }
+.qmark { width: 120px; height: 120px; color: var(--accent); }
+.counter { color: var(--muted); }
+#timer { font-variant-numeric: tabular-nums; font-size: 2rem; }
+.cover { width: 60%; max-width: 240px; aspect-ratio: 1; border-radius: 12px; object-fit: cover; background: #2a2a2a; }
+.title { font-size: 1.25rem; font-weight: 600; }
+.owner-name { font-size: 2.4rem; font-weight: 700; line-height: 1.1; color: var(--accent); }
+.owner-label { color: var(--muted); font-size: .85rem; text-transform: uppercase; letter-spacing: .08em; }
+.group h3 { margin: .5rem 0 .25rem; font-size: 1rem; }
+.group li { padding: .2rem 0; }
+.group ul { margin: 0; padding-left: 1.1rem; }
+footer { position: fixed; left: 0; right: 0; bottom: 0; padding: .6rem 1rem; text-align: center;
+  color: var(--muted); font-size: .8rem; background: linear-gradient(transparent, var(--bg) 40%); }

@@ -1,0 +1,88 @@
+// Stub-DOM checks for app.js. Zero network, no server, no framework:
+//     node tests/ui_harness.mjs
+// app.js is evaluated in a vm context whose `document` and `fetch` are stubs;
+// the checks call the pure `screenHtml(state, busy)` and inspect the string.
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+const src = fs.readFileSync(path.resolve("wrapped_who/static/app.js"), "utf8");
+const el = () => ({ innerHTML: "", textContent: "", hidden: false, addEventListener() {}, focus() {} });
+const ctx = {
+  document: { getElementById: () => el(), addEventListener() {}, querySelector: () => el() },
+  window: { addEventListener() {}, location: { href: "" } },
+  navigator: {},
+  fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+  setInterval: () => 0, clearInterval() {}, setTimeout: (f) => 0, console,
+};
+ctx.window.document = ctx.document;
+vm.createContext(ctx);
+vm.runInContext(src, ctx);
+const { screenHtml, screenFor, fmtClock } = ctx;
+
+let failures = 0;
+function check(name, cond) {
+  if (!cond) { failures++; console.error("FAIL", name); } else console.log("ok  ", name);
+}
+
+const base = { auth: true, user_id: "host", display_name: "Bjørn", budget: { spent: 3, cap: 300 },
+  banner: null, redirect_uri: "https://x/auth/callback" };
+const players = {
+  host: { name: "Bjørn", tracks: [{ id: "t1", uri: "spotify:track:t1", title: "One", artists: ["A"], cover: null, duration_ms: 1 }] },
+  u1: { name: "Anna", tracks: [{ id: "t2", uri: "spotify:track:t2", title: "Two", artists: ["B", "C"], cover: "https://i/c.jpg", duration_ms: 1 }] },
+};
+const emptyGame = { playlist: null, players: {}, read_at: null, rounds: [], cursor: 0, revealed: false, device_id: null, started_at: null };
+const withPlaylist = { ...emptyGame, playlist: { id: "p1", name: "Party", url: "https://open.spotify.com/playlist/p1", collaborative: true } };
+const roster = { ...withPlaylist, players };
+const running = { ...roster, rounds: [{ track_id: "t2", owners: ["u1"], skipped: false }, { track_id: "t1", owners: ["host"], skipped: false }], started_at: 1 };
+
+// L: signed out shows the login card and nothing else
+const login = screenHtml({ ...base, auth: false, game: emptyGame }, false);
+check("L1 login screen", screenFor({ ...base, auth: false, game: emptyGame }) === "login");
+check("L2 login shows redirect uri", login.includes("https://x/auth/callback"));
+check("L3 login has no Start", !login.includes('data-action="start"'));
+
+// S: setup
+const s0 = screenHtml({ ...base, game: emptyGame }, false);
+check("S1 no playlist → Create", s0.includes('data-action="create"') && !s0.includes('data-action="read"'));
+const s1 = screenHtml({ ...base, game: withPlaylist }, false);
+check("S2 playlist → link, Copy, Read", s1.includes("open.spotify.com/playlist/p1") && s1.includes('data-action="copy"') && s1.includes('data-action="read"'));
+check("S3 one player → Start disabled", screenHtml({ ...base, game: { ...withPlaylist, players: { host: players.host } } }, false).match(/data-action="start"[^>]*disabled/));
+check("S4 two players → Start enabled", !screenHtml({ ...base, game: roster }, false).match(/data-action="start"[^>]*disabled/));
+check("S5 roster shows names and counts", screenHtml({ ...base, game: roster }, false).includes("Anna") && screenHtml({ ...base, game: roster }, false).includes("1 song"));
+check("S6 busy disables Read", screenHtml({ ...base, game: withPlaylist }, true).match(/data-action="read"[^>]*disabled/));
+check("S7 not collaborative → warning", screenHtml({ ...base, game: { ...withPlaylist, playlist: { ...withPlaylist.playlist, collaborative: false } } }, false).includes("collaborative"));
+
+// R: round
+const r = screenHtml({ ...base, game: running }, false);
+check("R1 round screen", screenFor({ ...base, game: running }) === "round");
+check("R2 round counter", r.includes("Round 1 of 2"));
+check("R3 has Reveal, Skip, Pause", r.includes('data-action="reveal"') && r.includes('data-action="skip"') && r.includes('data-action="pause"'));
+check("R4 no title leaks before reveal", !r.includes("Two") && !r.includes("Anna"));
+check("R5 timer element present", r.includes('id="timer"'));
+const noDev = screenHtml({ ...base, game: { ...running, started_at: null }, error: "no_device" }, false);
+check("R6 no_device shows Retry card", noDev.includes('data-action="retry"') && noDev.includes("Open Spotify"));
+
+// V: reveal
+const rv = screenHtml({ ...base, game: { ...running, revealed: true } }, false);
+check("V1 reveal screen", screenFor({ ...base, game: { ...running, revealed: true } }) === "reveal");
+check("V2 shows title, artists, owner, cover", rv.includes("Two") && rv.includes("B, C") && rv.includes("Anna") && rv.includes("https://i/c.jpg"));
+check("V3 Next present, disabled while busy", rv.includes('data-action="next"') && screenHtml({ ...base, game: { ...running, revealed: true } }, true).match(/data-action="next"[^>]*disabled/));
+const shared = { ...running, rounds: [{ track_id: "t2", owners: ["u1", "host"], skipped: false }], revealed: true };
+check("V4 two owners both named", (screenHtml({ ...base, game: shared }, false).match(/owner-name/g) || []).length === 2);
+
+// D: done
+const done = { ...running, cursor: 2, rounds: [running.rounds[0], { ...running.rounds[1], skipped: true }] };
+const d = screenHtml({ ...base, game: done }, false);
+check("D1 done screen", screenFor({ ...base, game: done }) === "done");
+check("D2 grouped by owner, skipped listed", d.includes("Anna") && d.includes("not played") && d.includes("One"));
+check("D3 Play again and New game", d.includes('data-action="again"') && d.includes('data-action="new"'));
+
+// F: footer and banner
+check("F1 footer budget", r.includes("3 / 300"));
+check("F2 banner when set", screenHtml({ ...base, banner: "in Spotify cooldown (~1h left)", game: roster }, false).includes("in Spotify cooldown"));
+check("F3 clock", fmtClock(0) === "0:00" && fmtClock(65) === "1:05" && fmtClock(600) === "10:00");
+check("F4 escapes html", !screenHtml({ ...base, game: { ...roster, players: { ...players, u1: { ...players.u1, name: "<b>x</b>" } } } }, false).includes("<b>x</b>"));
+
+console.log(failures ? `${failures} failing` : "all checks passed");
+process.exit(failures ? 1 : 0);
