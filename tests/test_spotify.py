@@ -251,3 +251,92 @@ def test_401_permissions_missing_is_terminal(store):
     with pytest.raises(SpotifyError) as exc:
         c.request("GET", "/me")
     assert exc.value.status == 401 and len(script.requests) == 1
+
+
+# ---- endpoints ------------------------------------------------------------
+
+
+def test_create_playlist_reads_back_and_puts_only_when_needed(store):
+    authed_store(store)
+    script = Script((201, {"id": "p1", "name": "Party", "collaborative": False}, None),
+                    (200, {"id": "p1", "name": "Party", "collaborative": False, "public": False}, None),
+                    (200, {}, None),
+                    (200, {"id": "p1", "name": "Party", "collaborative": True, "public": False}, None))
+    c = client(store, script)
+    out = c.create_playlist("Party")
+    assert out == {"id": "p1", "name": "Party", "collaborative": True}
+    paths = [(r.method, r.url.path) for r in script.requests]
+    assert paths == [("POST", "/v1/me/playlists"), ("GET", "/v1/playlists/p1"),
+                     ("PUT", "/v1/playlists/p1"), ("GET", "/v1/playlists/p1")]
+    created = json.loads(script.requests[0].content)
+    assert created == {"name": "Party", "public": False, "collaborative": True,
+                       "description": "Add your Spotify Wrapped top songs"}
+    assert json.loads(script.requests[2].content) == {"collaborative": True, "public": False}
+
+
+def test_create_playlist_skips_put_when_honoured(store):
+    authed_store(store)
+    script = Script((201, {"id": "p1", "name": "Party"}, None),
+                    (200, {"id": "p1", "name": "Party", "collaborative": True}, None))
+    c = client(store, script)
+    assert c.create_playlist("Party")["collaborative"] is True
+    assert len(script.requests) == 2
+
+
+def test_playlist_items_pages_with_fields(store):
+    authed_store(store)
+    page2 = "https://api.spotify.com/v1/playlists/p1/items?offset=100&limit=100"
+    script = Script((200, {"items": [{"added_by": {"id": "u1"}}], "next": page2}, None),
+                    (200, {"items": [{"added_by": {"id": "u2"}}], "next": None}, None))
+    c = client(store, script)
+    items = c.playlist_items("p1")
+    assert [i["added_by"]["id"] for i in items] == ["u1", "u2"]
+    first = script.requests[0]
+    assert first.url.path == "/v1/playlists/p1/items"
+    assert first.url.params["limit"] == "100"
+    assert first.url.params["fields"] == sp_mod.ITEM_FIELDS
+    assert str(script.requests[1].url) == page2
+
+
+def test_playlist_items_stops_at_max_pages(store):
+    authed_store(store)
+    nxt = "https://api.spotify.com/v1/playlists/p1/items?offset=100&limit=100"
+    script = Script(*[(200, {"items": [{}], "next": nxt}, None)] * 10)
+    c = client(store, script)
+    assert len(c.playlist_items("p1", max_pages=2)) == 2
+    assert len(script.requests) == 2
+
+
+def test_user_display_name_falls_back_to_none(store):
+    authed_store(store)
+    c = client(store, Script((200, {"id": "u1", "display_name": "Anna"}, None),
+                             (403, {"error": {"status": 403, "message": "Forbidden"}}, None)))
+    assert c.user_display_name("u1") == "Anna"
+    assert c.user_display_name("u2") is None
+
+
+def test_devices_play_pause_now(store):
+    authed_store(store)
+    script = Script((200, {"devices": [{"id": "d1", "is_active": True, "name": "Kitchen"}]}, None),
+                    (204, None, None),
+                    (204, None, None),
+                    (204, None, None),
+                    (200, {"item": {"name": "X"}, "is_playing": True}, None))
+    c = client(store, script)
+    assert c.devices() == [{"id": "d1", "is_active": True, "name": "Kitchen"}]
+    c.play("spotify:track:t1", "d1")
+    c.play("spotify:track:t2")
+    c.pause()
+    assert c.now_playing()["is_playing"] is True
+    play1, play2 = script.requests[1], script.requests[2]
+    assert play1.url.path == "/v1/me/player/play" and play1.url.params["device_id"] == "d1"
+    assert json.loads(play1.content) == {"uris": ["spotify:track:t1"]}
+    assert "device_id" not in play2.url.params
+    assert script.requests[3].method == "PUT" and script.requests[3].url.path == "/v1/me/player/pause"
+    assert script.requests[4].url.path == "/v1/me/player"
+
+
+def test_now_playing_none_when_nothing(store):
+    authed_store(store)
+    c = client(store, Script((204, None, None)))
+    assert c.now_playing() is None

@@ -56,6 +56,13 @@ MIN_CALL_SPACING = 0.3   # seconds between consecutive calls
 # one lifted is what earned the 2026-08-13 ban 70 minutes later.
 QUIET_AFTER_COOLDOWN = 6 * 3600
 
+# Feb-2026 dev-mode API: playlist entries are "items" containing an "item".
+# `added_by(id)` is what the whole game keys on — measured populated for other
+# users on a playlist this account owns (spotify-backup's crawl, Aug 2026).
+ITEM_FIELDS = ("items(added_by(id),is_local,item(id,uri,name,duration_ms,"
+               "artists(name),album(images))),next")
+PLAYLIST_DESCRIPTION = "Add your Spotify Wrapped top songs"
+
 
 class AuthNeeded(Exception):
     pass
@@ -299,3 +306,76 @@ class Spotify:
                 return None
             return resp.json()
         raise Cooldown("rate limited, gave up")
+
+    # ---- endpoints ----------------------------------------------------------
+
+    def create_playlist(self, name: str) -> dict:
+        """Create the party playlist, collaborative and private. 2 or 4 calls:
+        create + read-back normally, plus a PUT and a second read-back only
+        when the create did not honour `collaborative`.
+
+        Whether the CREATE honours `collaborative` is unverified for this
+        API vintage (sortify found `public` similarly unverified), so the
+        flag is read back and, only if it did not stick, set with a PUT
+        (`PUT /playlists/{id}` is the path sortify verified on 2026-08-31).
+        The first real creation logs which branch ran.
+        """
+        created = self.request("POST", "/me/playlists", json={
+            "name": name, "public": False, "collaborative": True,
+            "description": PLAYLIST_DESCRIPTION,
+        }) or {}
+        playlist_id = created.get("id")
+        if not playlist_id:
+            raise SpotifyError(502, "playlist created without an id")
+        flags = self._playlist_flags(playlist_id)
+        if not flags.get("collaborative"):
+            log.info("create_playlist: collaborative not honoured on create; setting via PUT")
+            self.request("PUT", f"/playlists/{playlist_id}",
+                         json={"collaborative": True, "public": False})
+            flags = self._playlist_flags(playlist_id)
+        else:
+            log.info("create_playlist: collaborative honoured on create")
+        return {"id": playlist_id, "name": flags.get("name") or name,
+                "collaborative": bool(flags.get("collaborative"))}
+
+    def _playlist_flags(self, playlist_id: str) -> dict:
+        return self.request("GET", f"/playlists/{playlist_id}",
+                            params={"fields": "id,name,collaborative,public"}) or {}
+
+    def playlist_items(self, playlist_id: str, max_pages: int = 5) -> list[dict]:
+        """Raw entries, 100 per call. 5 pages = 500 songs, far past any party."""
+        items: list[dict] = []
+        page = self.request("GET", f"/playlists/{playlist_id}/items",
+                            params={"limit": 100, "fields": ITEM_FIELDS}) or {}
+        pages = 1
+        while True:
+            items.extend(page.get("items") or [])
+            nxt = page.get("next")
+            if not nxt or pages >= max_pages:
+                return items
+            page = self.request("GET", nxt) or {}
+            pages += 1
+
+    def user_display_name(self, user_id: str) -> str | None:
+        """None on any failure: Development Mode may withhold other users'
+        profiles, and a missing name is not worth an error — the roster
+        shows the id and the host renames."""
+        try:
+            profile = self.request("GET", f"/users/{urllib.parse.quote(user_id)}") or {}
+        except SpotifyError as exc:
+            log.info("user_display_name(%s): %s", user_id, exc)
+            return None
+        return profile.get("display_name") or None
+
+    def devices(self) -> list[dict]:
+        return (self.request("GET", "/me/player/devices") or {}).get("devices") or []
+
+    def play(self, uri: str, device_id: str | None = None) -> None:
+        params = {"device_id": device_id} if device_id else None
+        self.request("PUT", "/me/player/play", params=params, json={"uris": [uri]})
+
+    def pause(self) -> None:
+        self.request("PUT", "/me/player/pause")
+
+    def now_playing(self) -> dict | None:
+        return self.request("GET", "/me/player")
