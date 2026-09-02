@@ -1,0 +1,124 @@
+"""Pure game logic. No I/O, no Spotify, no clock — everything is passed in.
+
+The game dict shape is `store.EMPTY_GAME`; these functions mutate the dict
+they are given and hand it back so a route can `save_game(advance(game))`.
+"""
+
+from __future__ import annotations
+
+PLAYLIST_URL = "https://open.spotify.com/playlist/"
+
+
+def playlist_url(playlist_id: str) -> str:
+    return PLAYLIST_URL + playlist_id
+
+
+def track_from_item(entry: dict) -> dict | None:
+    """One playlist entry reduced to what the game shows and plays.
+
+    Local files have no playable uri and often no id; an item without an id
+    is one Spotify could not resolve (removed, region-locked). Both are
+    skipped and counted by the caller so the host sees why a friend shows
+    nine songs rather than ten.
+    """
+    item = entry.get("item") or {}
+    if entry.get("is_local") or not item.get("id"):
+        return None
+    images = (item.get("album") or {}).get("images") or []
+    return {
+        "id": item["id"],
+        "uri": item.get("uri") or f"spotify:track:{item['id']}",
+        "title": item.get("name") or "(untitled)",
+        "artists": [a.get("name") for a in (item.get("artists") or []) if a.get("name")],
+        "cover": images[0].get("url") if images else None,
+        "duration_ms": int(item.get("duration_ms") or 0),
+    }
+
+
+def group_items(entries: list[dict], names: dict[str, str],
+                existing: dict | None = None) -> tuple[dict, int]:
+    """(players, skipped). Players keyed by the adder's Spotify user id.
+
+    A name already chosen for a player in `existing` wins over the looked-up
+    display name: the host renamed them on purpose. A player absent from the
+    playlist now is dropped — `existing` only contributes names.
+    """
+    players: dict[str, dict] = {}
+    skipped = 0
+    for entry in entries:
+        user_id = (entry.get("added_by") or {}).get("id")
+        track = track_from_item(entry)
+        if not user_id or track is None:
+            skipped += 1
+            continue
+        if user_id not in players:
+            kept = ((existing or {}).get(user_id) or {}).get("name")
+            players[user_id] = {"name": kept or names.get(user_id) or user_id, "tracks": []}
+        if all(t["id"] != track["id"] for t in players[user_id]["tracks"]):
+            players[user_id]["tracks"].append(track)
+    return players, skipped
+
+
+def build_rounds(players: dict, rng) -> list[dict]:
+    """Distinct tracks across all players, owners collected, order shuffled.
+
+    A song in two friends' lists is one round with two owners — the reveal
+    names both. `rng` is injected (random.SystemRandom in the app) so a test
+    can pin the order.
+    """
+    owners: dict[str, list[str]] = {}
+    order: list[str] = []
+    for user_id, player in players.items():
+        for track in player["tracks"]:
+            if track["id"] not in owners:
+                owners[track["id"]] = []
+                order.append(track["id"])
+            owners[track["id"]].append(user_id)
+    rounds = [{"track_id": tid, "owners": owners[tid], "skipped": False} for tid in order]
+    rng.shuffle(rounds)
+    return rounds
+
+
+def is_done(game: dict) -> bool:
+    return game["cursor"] >= len(game["rounds"])
+
+
+def current_round(game: dict) -> dict | None:
+    return None if is_done(game) else game["rounds"][game["cursor"]]
+
+
+def track_for_round(game: dict, round_: dict) -> dict:
+    """The track object for a round, from the first owner's list.
+
+    Raises KeyError if the owner is gone: rounds are built from players, so
+    that only happens to a hand-edited or truncated game file, and a loud
+    failure beats playing nothing.
+    """
+    owner = game["players"][round_["owners"][0]]
+    for track in owner["tracks"]:
+        if track["id"] == round_["track_id"]:
+            return track
+    raise KeyError(round_["track_id"])
+
+
+def owner_names(game: dict, round_: dict) -> list[str]:
+    return [game["players"][uid]["name"] for uid in round_["owners"] if uid in game["players"]]
+
+
+def reveal(game: dict) -> dict:
+    game["revealed"] = True
+    return game
+
+
+def advance(game: dict) -> dict:
+    game["cursor"] = min(game["cursor"] + 1, len(game["rounds"]))
+    game["revealed"] = False
+    game["started_at"] = None
+    return game
+
+
+def skip(game: dict) -> dict:
+    rnd = current_round(game)
+    if rnd is not None:
+        rnd["skipped"] = True
+    return advance(game)
