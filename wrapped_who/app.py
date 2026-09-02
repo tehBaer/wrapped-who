@@ -11,6 +11,7 @@ import html
 import logging
 import os
 import re
+import time
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -18,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import game as g
 from .spotify import DAILY_CAP, REDIRECT_URI, AuthNeeded, Cooldown, Spotify, SpotifyError
 from .store import Store
 
@@ -125,20 +127,80 @@ def auth_callback(code: str | None = None, state: str | None = None, error: str 
     return RedirectResponse("/", status_code=303)
 
 
-# ---- playlist & players (Task 6) ------------------------------------------
+# ---- playlist & players ---------------------------------------------------
 
 
 class PlaylistCreate(BaseModel):
     name: str = "Wrapped party 2025"
 
 
+class PlayerRename(BaseModel):
+    name: str
+
+
 @app.post("/api/playlist")
 def playlist_create(body: PlaylistCreate):
     _require_auth()
-    blocked = sp.block_reason()
-    if blocked:
-        raise Cooldown(blocked)
-    raise HTTPException(501, "not yet")
+    game = store.game()
+    if game["playlist"]:
+        raise HTTPException(409, "this game already has a playlist — start a New game first")
+    name = body.name.strip() or "Wrapped party 2025"
+    created = sp.create_playlist(name)
+    game["playlist"] = {"id": created["id"], "name": created["name"],
+                        "url": g.playlist_url(created["id"]),
+                        "collaborative": created["collaborative"]}
+    store.save_game(game)
+    return _state()
+
+
+@app.post("/api/playlist/read")
+def playlist_read():
+    _require_auth()
+    game = store.game()
+    if not game["playlist"]:
+        raise HTTPException(409, "create the playlist first")
+    entries = sp.playlist_items(game["playlist"]["id"])
+    tokens = store.tokens()
+    names: dict[str, str] = {}
+    if tokens.get("user_id"):
+        names[tokens["user_id"]] = tokens.get("display_name") or tokens["user_id"]
+    # Look up only ids the roster has never named — a repeat read is one call.
+    for entry in entries:
+        uid = (entry.get("added_by") or {}).get("id")
+        # Only adders with at least one playable item get a lookup — a friend
+        # whose sole entry is a local file is skipped entirely, and a call to
+        # name them would be a call for nothing.
+        if uid and uid not in names and uid not in game["players"] \
+                and g.track_from_item(entry) is not None:
+            names[uid] = sp.user_display_name(uid) or uid
+    players, skipped = g.group_items(entries, names, existing=game["players"])
+    game.update({"players": players, "read_at": time.time(),
+                 "rounds": [], "cursor": 0, "revealed": False, "started_at": None})
+    store.save_game(game)
+    return _state(read={"skipped": skipped, "players": len(players)})
+
+
+@app.patch("/api/players/{user_id}")
+def player_rename(user_id: str, body: PlayerRename):
+    game = store.game()
+    if user_id not in game["players"]:
+        raise HTTPException(404, "no such player")
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "a name is needed")
+    game["players"][user_id]["name"] = name[:40]
+    store.save_game(game)
+    return _state()
+
+
+@app.delete("/api/players/{user_id}")
+def player_delete(user_id: str):
+    game = store.game()
+    if user_id not in game["players"]:
+        raise HTTPException(404, "no such player")
+    del game["players"][user_id]
+    store.save_game(game)
+    return _state()
 
 
 # ---- static ---------------------------------------------------------------
