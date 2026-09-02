@@ -1,0 +1,15 @@
+[Unit]
+Description=wrapped-who - guess whose Wrapped song is playing
+After=network-online.target
+
+[Service]
+# loopback only: tailscale serve on :10805 is the only door
+Environment=WRAPPED_WHO_HOST=127.0.0.1
+Environment=WRAPPED_WHO_PORT=8805
+ExecStart=/home/mbp2016/kode/spotify/wrapped-who/.venv/bin/wrapped-who
+WorkingDirectory=/home/mbp2016/kode/spotify/wrapped-who
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
