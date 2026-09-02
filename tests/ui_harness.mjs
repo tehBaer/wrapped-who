@@ -84,5 +84,17 @@ check("F2 banner when set", screenHtml({ ...base, banner: "in Spotify cooldown (
 check("F3 clock", fmtClock(0) === "0:00" && fmtClock(65) === "1:05" && fmtClock(600) === "10:00");
 check("F4 escapes html", !screenHtml({ ...base, game: { ...roster, players: { ...players, u1: { ...players.u1, name: "<b>x</b>" } } } }, false).includes("<b>x</b>"));
 
+// C: css — every button rule's touch target is at least 56px tall (Skip and
+// Pause are tapped every round; a sub-56px rule here is a real defect, not a
+// style choice — see task-8 fix round 1).
+const css = fs.readFileSync(path.resolve("wrapped_who/static/style.css"), "utf8");
+const buttonRules = css.match(/button[^{}]*\{[^}]*\}/g) || [];
+const minHeights = buttonRules
+  .map((rule) => rule.match(/min-height:\s*(\d+)px/))
+  .filter(Boolean)
+  .map((m) => Number(m[1]));
+check("C1 button rules declare a min-height", minHeights.length > 0);
+check("C2 every button min-height is at least 56px", minHeights.every((h) => h >= 56));
+
 console.log(failures ? `${failures} failing` : "all checks passed");
 process.exit(failures ? 1 : 0);

@@ -19,7 +19,7 @@ button { font: inherit; font-weight: 600; min-height: 56px; padding: 0 1.25rem; 
   border-radius: 999px; background: #2a2a2a; color: var(--fg); width: 100%; }
 button.primary { background: var(--accent); color: var(--accent-fg); }
 button.huge { min-height: 84px; font-size: 1.35rem; }
-button.small { min-height: 44px; font-size: .95rem; width: auto; }
+button.small { min-height: 56px; font-size: .95rem; width: auto; }
 button:disabled { opacity: .45; }
 .row { display: flex; gap: .75rem; align-items: center; }
 .row > * { flex: 1; }
