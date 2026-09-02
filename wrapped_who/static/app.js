@@ -89,14 +89,24 @@ function roundHtml(st, isBusy) {
   const g = st.game;
   const n = g.cursor + 1;
   let trouble = "";
-  if (st.error === "no_device") {
-    trouble = `<div class="card"><p class="error">Spotify found no speaker to play on.</p>
-      <p class="muted">Open Spotify on the speaker phone, play anything, then tap Retry.</p>
-      <button class="primary" data-action="retry" ${isBusy ? "disabled" : ""}>Retry</button></div>`;
-  } else if (st.error === "premium") {
-    trouble = `<div class="card"><p class="error">Spotify says Premium is required to start playback from here.</p>
-      <p class="muted">${esc(st.error_detail || "")}</p>
-      <button data-action="retry" ${isBusy ? "disabled" : ""}>Retry</button></div>`;
+  // Render whenever the round isn't actually playing, not just when the
+  // last response carried an error: a window `focus` refresh re-fetches
+  // /api/state, which has no `error` key, and would otherwise erase this
+  // card while the round is still unplayed (started_at stays null until a
+  // play succeeds — see _play_current in app.py).
+  if (!g.started_at) {
+    if (st.error === "no_device") {
+      trouble = `<div class="card"><p class="error">Spotify found no speaker to play on.</p>
+        <p class="muted">Open Spotify on the speaker phone, play anything, then tap Retry.</p>
+        <button class="primary" data-action="retry" ${isBusy ? "disabled" : ""}>Retry</button></div>`;
+    } else if (st.error === "premium") {
+      trouble = `<div class="card"><p class="error">Spotify says Premium is required to start playback from here.</p>
+        <p class="muted">${esc(st.error_detail || "")}</p>
+        <button data-action="retry" ${isBusy ? "disabled" : ""}>Retry</button></div>`;
+    } else {
+      trouble = `<div class="card"><p class="error">Nothing is playing — tap Retry.</p>
+        <button class="primary" data-action="retry" ${isBusy ? "disabled" : ""}>Retry</button></div>`;
+    }
   }
   const elapsed = g.started_at ? Date.now() / 1000 - g.started_at : 0;
   return `${trouble}<div class="card round">

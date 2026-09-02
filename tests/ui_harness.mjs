@@ -62,6 +62,11 @@ check("R4 no title leaks before reveal", !r.includes("Two") && !r.includes("Anna
 check("R5 timer element present", r.includes('id="timer"'));
 const noDev = screenHtml({ ...base, game: { ...running, started_at: null }, error: "no_device" }, false);
 check("R6 no_device shows Retry card", noDev.includes('data-action="retry"') && noDev.includes("Open Spotify"));
+// A window `focus` refresh re-fetches /api/state, which never carries an
+// `error` key — the trouble card must still show up from started_at alone,
+// or the host loses the only way back into an unplayed round.
+const noErrorKey = screenHtml({ ...base, game: { ...running, started_at: null } }, false);
+check("R7 unplayed round with no error key still shows Retry", noErrorKey.includes('data-action="retry"'));
 
 // V: reveal
 const rv = screenHtml({ ...base, game: { ...running, revealed: true } }, false);

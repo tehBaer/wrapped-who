@@ -221,6 +221,39 @@ def test_rate_429_retries_once_then_succeeds(store):
     assert len(script.requests) == 2
 
 
+def test_rate_429_exhausts_after_exactly_one_retry(store):
+    # Spec: "one wait-and-retry inside the client if Retry-After <= 60s" —
+    # a handler that keeps saying 429 must be given up on after exactly one
+    # retry (two requests total), not two retries (three requests), and the
+    # give-up must record the cooldown rather than raise unhandled.
+    authed_store(store)
+    body = {"error": {"status": 429, "message": "rate"}}
+    script = Script((429, body, {"Retry-After": "2"}),
+                    (429, body, {"Retry-After": "2"}),
+                    (429, body, {"Retry-After": "2"}))
+    c = client(store, script)
+    with pytest.raises(Cooldown):
+        c.request("GET", "/me")
+    # Exactly one retry: two requests total, not three.
+    assert len(script.requests) == 2
+    # The give-up path records its own cooldown locally either way — rate
+    # limits deliberately don't propagate to the shared account ledger (see
+    # note_cooldown), only quota trips do.
+    assert store.tokens()["cooldown_until"] > time.time()
+
+
+def test_retry_after_http_date_form_falls_back_to_default(store):
+    # Retry-After may be an HTTP-date per RFC 7231; int() raises ValueError
+    # on that form, which must not crash the 429 handler.
+    authed_store(store)
+    script = Script((429, {"error": {"status": 429, "message": "rate"}},
+                     {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}),
+                    (200, {"ok": 1}, None))
+    c = client(store, script)
+    assert c.request("GET", "/me") == {"ok": 1}
+    assert len(script.requests) == 2
+
+
 def test_quota_429_records_cooldown_and_publishes(store):
     authed_store(store)
     body = {"error": {"status": 429, "message": "quota", "reason": "QUOTA_EXCEEDED"}}
@@ -232,6 +265,19 @@ def test_quota_429_records_cooldown_and_publishes(store):
     assert store.tokens()["cooldown_until"] > time.time() + 1000
     until, source, reason = c.ledger.cooldown()
     assert source == "wrapped-who" and reason == "quota"
+
+
+def test_transport_error_becomes_friendly_spotify_error(store):
+    # A timeout, DNS failure or tailnet blip raises httpx.HTTPError from the
+    # transport itself — not a Spotify response — and must not escape as a
+    # bare 500 on the host's phone.
+    authed_store(store)
+    def handler(request):
+        raise httpx.ConnectError("boom")
+    c = client(store, handler)
+    with pytest.raises(SpotifyError) as exc:
+        c.request("GET", "/me")
+    assert exc.value.status == 502 and "couldn't reach Spotify" in exc.value.message
 
 
 def test_http_error_carries_status_and_message(store):

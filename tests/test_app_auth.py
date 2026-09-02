@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 import wrapped_who.app as appmod
 from tests.fakes import FakeSpotify
+from wrapped_who.spotify import Cooldown
 
 
 @pytest.fixture
@@ -57,6 +58,19 @@ def test_auth_callback_errors_render_a_page(client):
     assert c.get("/auth/callback?error=access_denied").status_code == 400
     assert c.get("/auth/callback?code=abc&state=wrong").status_code == 400
     assert c.get("/auth/callback").status_code == 400
+
+
+def test_auth_callback_cooldown_renders_a_page_not_raw_json(client):
+    # finish_auth's own /me lookup goes through request(), which raises
+    # Cooldown during a quota trip or rate cooldown — signing in mid-cooldown
+    # must get the same friendly HTML page as every other auth failure, not
+    # an unhandled 500 / raw JSON body.
+    c, fake = client
+    fake.finish_auth_error = Cooldown("daily quota spent (300 calls) — resting until midnight")
+    r = c.get("/auth/callback?code=abc&state=s1")
+    assert r.status_code == 400
+    assert "text/html" in r.headers["content-type"]
+    assert "wrapped-who" in r.text
 
 
 def test_cooldown_maps_to_429_with_banner(client, monkeypatch):

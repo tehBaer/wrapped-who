@@ -89,6 +89,21 @@ def test_reveal_next_skip_and_done(client):
     assert fake.calls[-1] == ("pause",)               # done pauses once
 
 
+def test_pause_failure_at_end_of_game_still_returns_done(client):
+    # The game is over either way the pause goes; a failing pause (no
+    # active device, a cooldown) must not turn the response into an error
+    # and strand the client on the last reveal screen.
+    c, fake = client
+    c.post("/api/game/start")
+    c.post("/api/game/next")
+    fake.pause_error = SpotifyError(404, "Player command failed: No active device found")
+    r = c.post("/api/game/next")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["done"] is True and body["game"]["cursor"] == 2
+    assert fake.calls[-1] == ("pause",)
+
+
 def test_next_past_the_end_is_409(client):
     c, _ = client
     c.post("/api/game/start")

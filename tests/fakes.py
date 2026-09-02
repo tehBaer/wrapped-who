@@ -9,7 +9,8 @@ from wrapped_who.spotify import Cooldown, SpotifyError
 
 class FakeSpotify:
     def __init__(self, *, authed=True, user_id="host", items=None, names=None,
-                 devices=None, play_error=None, block=None, collaborative=True):
+                 devices=None, play_error=None, block=None, collaborative=True,
+                 finish_auth_error=None, pause_error=None):
         self._authed = authed
         self._user_id = user_id
         self.items = items or []            # raw entries served by playlist_items
@@ -18,6 +19,8 @@ class FakeSpotify:
         self.play_error = play_error        # SpotifyError to raise on play(), once set
         self.block = block                  # block_reason() text; any call raises Cooldown
         self._collaborative = collaborative
+        self.finish_auth_error = finish_auth_error  # exception to raise from finish_auth(), once
+        self.pause_error = pause_error      # exception to raise from pause(), once
         self.spent = 0
         self.calls: list[tuple] = []
 
@@ -45,6 +48,8 @@ class FakeSpotify:
 
     def finish_auth(self, code, state):
         self.calls.append(("finish_auth", code, state))
+        if self.finish_auth_error:
+            raise self.finish_auth_error
         if state != "s1":
             raise SpotifyError(400, "sign-in state mismatch — start again")
         self._authed = True
@@ -72,6 +77,8 @@ class FakeSpotify:
 
     def pause(self):
         self._call("pause")
+        if self.pause_error:
+            raise self.pause_error
 
     def now_playing(self):
         self._call("now_playing")

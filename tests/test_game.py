@@ -97,3 +97,21 @@ def test_track_for_round_missing_player_raises():
     game = {**EMPTY_GAME, "rounds": [{"track_id": "zz", "owners": ["u9"], "skipped": False}]}
     with pytest.raises(KeyError):
         g.track_for_round(game, game["rounds"][0])
+
+
+def test_track_for_round_falls_back_to_a_later_owner_still_present():
+    # A round with two owners; the first owner was deleted mid-game
+    # (DELETE /api/players/{id}) but the second still has the track — the
+    # server must find it there rather than 500 on the missing first owner,
+    # matching the client's own trackFor fallback in app.js.
+    players = {"u2": {"name": "B", "tracks": [g.track_from_item(item("t1"))]}}
+    game = {**EMPTY_GAME, "players": players,
+            "rounds": [{"track_id": "t1", "owners": ["u1", "u2"], "skipped": False}]}
+    assert g.track_for_round(game, game["rounds"][0])["id"] == "t1"
+
+
+def test_track_for_round_raises_when_no_remaining_owner_has_it():
+    game = {**EMPTY_GAME, "players": {},
+            "rounds": [{"track_id": "t1", "owners": ["u1", "u2"], "skipped": False}]}
+    with pytest.raises(KeyError):
+        g.track_for_round(game, game["rounds"][0])

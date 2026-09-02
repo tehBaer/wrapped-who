@@ -88,16 +88,24 @@ def current_round(game: dict) -> dict | None:
 
 
 def track_for_round(game: dict, round_: dict) -> dict:
-    """The track object for a round, from the first owner's list.
+    """The track object for a round, tried across every owner in order.
 
-    Raises KeyError if the owner is gone: rounds are built from players, so
-    that only happens to a hand-edited or truncated game file, and a loud
-    failure beats playing nothing.
+    A player can be deleted mid-game (`DELETE /api/players/{id}`), which
+    would otherwise turn an upcoming round for that owner into a KeyError —
+    a 500 on the host's phone. The client's own `trackFor` (app.js) already
+    falls back across the remaining owners for exactly this reason; this
+    mirrors it so the server is no more brittle than the page it serves.
+    Raises KeyError only when no listed owner remains or none of the
+    remaining owners still carry the track: a hand-edited or truncated game
+    file, and a loud failure beats playing nothing.
     """
-    owner = game["players"][round_["owners"][0]]
-    for track in owner["tracks"]:
-        if track["id"] == round_["track_id"]:
-            return track
+    for user_id in round_["owners"]:
+        owner = game["players"].get(user_id)
+        if owner is None:
+            continue
+        for track in owner["tracks"]:
+            if track["id"] == round_["track_id"]:
+                return track
     raise KeyError(round_["track_id"])
 
 

@@ -103,6 +103,18 @@ def _fmt_duration(seconds: float) -> str:
     return f"~{hrs}h {rem // 60}m" if hrs else f"~{max(rem // 60, 1)} min"
 
 
+def _parse_retry_after(value: str | None, default: int = 2) -> int:
+    """Retry-After is usually delta-seconds, but RFC 7231 also permits an
+    HTTP-date, which int() rejects with ValueError. Fall back to `default`
+    rather than let a 429 handler crash on a header we can't parse."""
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
 def _error_message(body: bytes) -> str:
     try:
         err = json.loads(body).get("error")
@@ -150,6 +162,20 @@ class Spotify:
         return max(self.own_cooldown_until(), self.ledger.cooldown()[0])
 
     def quiet_until(self) -> float:
+        # This applies QUIET_AFTER_COOLDOWN after ANY cooldown — a brief rate
+        # limit (seconds) gets the same 6h quiet period as a quota trip, so
+        # one 429 mid-party can lock every Spotify-touching route (play,
+        # skip, reveal's owner lookups are none, but retry/again/new all go
+        # through the client) for the rest of the night with no way out in
+        # the UI. The 6h number was inherited from sortify/spotify-autoqueuer,
+        # where it silences *background* jobs after a cooldown — this app has
+        # no background job, only a tap on the host's phone, so the rationale
+        # that earned the 6h doesn't obviously transfer. A reviewer flagged
+        # this; the ruling was: it's a guard, guards don't move without the
+        # account owner's decision, so it's left as-is. Whether to narrow this
+        # to quota trips only (leaving rate limits to their own short cooldown)
+        # is an open question for the account's owner, not a judgment call for
+        # whoever is debugging a dead app at a party.
         cd = self.cooldown_until()
         return cd + QUIET_AFTER_COOLDOWN if cd else 0.0
 
@@ -277,19 +303,28 @@ class Spotify:
         url = path if path.startswith("http") else API + path
         for attempt in range(3):
             self._spend()
-            resp = self.http.request(
-                method, url, params=params, json=json,
-                headers={"Authorization": f"Bearer {self._access_token()}"},
-            )
+            try:
+                resp = self.http.request(
+                    method, url, params=params, json=json,
+                    headers={"Authorization": f"Bearer {self._access_token()}"},
+                )
+            except httpx.HTTPError as exc:
+                # Timeout, DNS failure, tailnet blip — nothing Spotify said,
+                # so it isn't a SpotifyError from Spotify's own response;
+                # give the host a plain message instead of a bare 500.
+                raise SpotifyError(502, "couldn't reach Spotify") from exc
             if resp.status_code == 401 and attempt == 0:
                 if b"Permissions missing" in resp.content:
                     raise SpotifyError(401, "token lacks a scope — sign in again")
                 self.store.save_tokens({**self.store.tokens(), "expires_at": 0})
                 continue
             if resp.status_code == 429:
-                retry_after = int(resp.headers.get("Retry-After", 2) or 2)
+                retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
                 kind = classify_429(resp.content, retry_after)
-                if kind == "rate" and retry_after <= 60 and attempt < 2:
+                # Spec: "one wait-and-retry inside the client if Retry-After
+                # <= 60s" — exactly one retry, so this only fires on the
+                # first attempt (attempt == 0), never a second time.
+                if kind == "rate" and retry_after <= 60 and attempt < 1:
                     time.sleep(retry_after)
                     continue
                 now = time.time()

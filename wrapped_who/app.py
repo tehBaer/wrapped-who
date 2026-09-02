@@ -125,6 +125,13 @@ def auth_callback(code: str | None = None, state: str | None = None, error: str 
     except SpotifyError as exc:
         log.warning("auth callback failed: %s", exc)
         return _auth_page(400, "Couldn't complete the Spotify sign-in. Please start again.")
+    except Cooldown as exc:
+        # finish_auth's own /me lookup goes through request(), which raises
+        # Cooldown (not SpotifyError) during a quota trip or rate cooldown —
+        # without this, that path returned raw JSON instead of the same
+        # friendly page every other failure here gets.
+        log.warning("auth callback hit cooldown: %s", exc)
+        return _auth_page(400, f"Spotify sign-in can't finish right now: {html.escape(str(exc))}")
     return RedirectResponse("/", status_code=303)
 
 
@@ -268,7 +275,13 @@ def game_reveal():
 def _after_move(game: dict) -> dict:
     if g.is_done(game):
         store.save_game(game)
-        sp.pause()
+        # The game is over either way the pause goes; a failed pause (no
+        # active device, a cooldown, a network blip) must not turn the whole
+        # response into an error and strand the client on the last reveal.
+        try:
+            sp.pause()
+        except (SpotifyError, Cooldown) as exc:
+            log.info("pause after last round failed (harmless, game is over): %s", exc)
         return _state(done=True)
     return _play_current(game)
 
