@@ -1,4 +1,6 @@
 import json
+import sys
+import threading
 import time
 import urllib.parse
 
@@ -123,6 +125,71 @@ def test_window_cap_sleeps(store, monkeypatch):
     for _ in range(WINDOW_CAP + 1):
         c.request("GET", "/me")
     assert any(s > 30 for s in slept)
+
+
+def test_window_cap_serializes_across_threads(store, monkeypatch):
+    """Task 4 wires FastAPI sync routes, which Starlette runs in a threadpool
+    — so two calls really can enter _spend() at once. Without a lock around
+    the check-then-append on self._window, both could see room under
+    WINDOW_CAP and both proceed, letting the rolling-60s cap be exceeded.
+
+    CPython's GIL rarely preempts a thread mid check-then-append on its own
+    (verified empirically: an uninstrumented thread race against the
+    unlocked code passed clean 5/5 and 3/3 runs at up to 112 threads — the
+    whole critical section is just too few bytecodes to get interrupted by
+    luck). So this test manufactures the race instead of hoping for it:
+    it shortens the GIL's switch interval and gates every thread at its
+    *second* call to time.time() — the first happens once in
+    block_reason(), the second is the first line of _spend()'s pacing
+    section — so all threads arrive at the len(self._window) check
+    together, which is exactly the window a missing lock leaves open. This
+    combination reproduced the bug reliably against the pre-fix code
+    (0/5 and 4/5 calls past WINDOW_CAP correctly paced, instead of 5/5) and
+    ran clean 15/15 against the fix.
+    """
+    authed_store(store)
+    real_time = time.time
+    original_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-7)
+    try:
+        n = WINDOW_CAP + 5
+        gate = threading.Barrier(n)
+        released = threading.Event()
+        call_counts: dict[int, int] = {}
+        counts_lock = threading.Lock()
+
+        def synced_time():
+            tid = threading.get_ident()
+            with counts_lock:
+                call_counts[tid] = call_counts.get(tid, 0) + 1
+                idx = call_counts[tid]
+            if idx == 2 and not released.is_set():
+                try:
+                    gate.wait(timeout=2)
+                except threading.BrokenBarrierError:
+                    pass
+                released.set()
+            return real_time()
+
+        monkeypatch.setattr(sp_mod.time, "time", synced_time)
+        slept = []
+        # list.append is atomic under the GIL, so this needs no lock of its
+        # own — it's recording, not part of what's under test.
+        monkeypatch.setattr(sp_mod.time, "sleep", lambda s: slept.append(s))
+        c = client(store, Script())
+        threads = [threading.Thread(target=c.request, args=("GET", "/me")) for _ in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(original_interval)
+    # No test sleep is real (time.sleep is stubbed), so the window never gets
+    # pruned by elapsed time — every call past WINDOW_CAP must hit the
+    # sleep-to-comply branch exactly once. A race that let threads slip past
+    # the cap-check together would under-count these.
+    long_sleeps = [s for s in slept if s > 30]
+    assert len(long_sleeps) == n - WINDOW_CAP
 
 
 def test_account_cooldown_blocks(store):

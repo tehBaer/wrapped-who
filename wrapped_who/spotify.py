@@ -114,6 +114,14 @@ class Spotify:
         self._window: deque[float] = deque()
         self._last_call = 0.0
         self._lock = threading.Lock()
+        # Separate from _lock (which guards token refresh) so the two can never
+        # nest or deadlock. Serializes the whole pace-and-record section below —
+        # a check-then-append on a plain deque across threads (Task 4 wires
+        # FastAPI sync routes, which Starlette runs in a threadpool) is how two
+        # requests could both see room under WINDOW_CAP and both proceed.
+        # Serializing here costs nothing real: this app makes at most one call
+        # per tap on one phone.
+        self._pace_lock = threading.Lock()
 
     # ---- state ------------------------------------------------------------
 
@@ -161,12 +169,23 @@ class Spotify:
             usage = {"day": today, "count": 0}
         if usage["count"] >= DAILY_CAP:
             raise Cooldown(f"daily budget spent ({DAILY_CAP} calls) — resting until midnight")
-        now = time.time()
-        while self._window and now - self._window[0] > 60:
-            self._window.popleft()
-        if len(self._window) >= WINDOW_CAP:
-            time.sleep(max(0.0, 60 - (now - self._window[0]) + 0.05))
-        self._window.append(time.time())
+        # Everything that reads or mutates the pacing state (_window, _last_call)
+        # is one critical section: prune, cap-check, sleep-to-comply, the
+        # MIN_CALL_SPACING wait, then the append/assignment that records this
+        # call. Held for the whole span so no other thread's call can slip
+        # through the window-cap check while this one is waiting.
+        with self._pace_lock:
+            now = time.time()
+            while self._window and now - self._window[0] > 60:
+                self._window.popleft()
+            if len(self._window) >= WINDOW_CAP:
+                time.sleep(max(0.0, 60 - (now - self._window[0]) + 0.05))
+            wait = self._last_call + MIN_CALL_SPACING - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            now = time.time()
+            self._window.append(now)
+            self._last_call = now
         try:
             self.ledger.spend(app_cap=DAILY_CAP, account_cap=ACCOUNT_DAILY_CAP)
         except InCooldown as exc:
@@ -251,10 +270,6 @@ class Spotify:
         url = path if path.startswith("http") else API + path
         for attempt in range(3):
             self._spend()
-            wait = self._last_call + MIN_CALL_SPACING - time.time()
-            if wait > 0:
-                time.sleep(wait)
-            self._last_call = time.time()
             resp = self.http.request(
                 method, url, params=params, json=json,
                 headers={"Authorization": f"Bearer {self._access_token()}"},
