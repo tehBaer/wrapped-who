@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wrapped-who"
+version = "0.1.0"
+description = "Guess whose Wrapped song is playing"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+# pytest-timeout: a hung request loop must fail red, not stall the suite.
+dev = ["pytest>=8", "pytest-timeout>=2.3"]
+
+[project.scripts]
+wrapped-who = "wrapped_who.app:main"
+
+[tool.setuptools.packages.find]
+include = ["wrapped_who*"]
+
+[tool.setuptools.package-data]
+wrapped_who = ["static/*"]
+
+[tool.pytest.ini_options]
+timeout = 20
+testpaths = ["tests"]
+pythonpath = ["."]
