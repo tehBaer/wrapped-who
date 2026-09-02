@@ -10,6 +10,7 @@ from __future__ import annotations
 import html
 import logging
 import os
+import random
 import re
 import time
 
@@ -201,6 +202,136 @@ def player_delete(user_id: str):
     del game["players"][user_id]
     store.save_game(game)
     return _state()
+
+
+# ---- game -----------------------------------------------------------------
+
+_rng = random.SystemRandom()
+
+
+def _play_current(game: dict) -> dict:
+    """Start the current round's song. Returns the state, with `error` set
+    to "no_device" or "premium" when Spotify refused — never retried here,
+    the host taps Retry."""
+    rnd = g.current_round(game)
+    if rnd is None:
+        raise HTTPException(409, "the game is over")
+    track = g.track_for_round(game, rnd)
+    try:
+        sp.play(track["uri"], game.get("device_id"))
+    except SpotifyError as exc:
+        if exc.status in (403, 404):
+            game["started_at"] = None
+            store.save_game(game)
+            return _state(error="no_device" if exc.status == 404 else "premium",
+                          error_detail=exc.message)
+        raise
+    game["started_at"] = time.time()
+    store.save_game(game)
+    return _state()
+
+
+def _pick_device(game: dict) -> None:
+    devices = sp.devices()
+    active = [d for d in devices if d.get("is_active")] or devices
+    game["device_id"] = active[0].get("id") if active else None
+
+
+def _started_game() -> dict:
+    game = store.game()
+    if not game["rounds"]:
+        raise HTTPException(409, "no game running — press Start game")
+    return game
+
+
+@app.post("/api/game/start")
+def game_start():
+    _require_auth()
+    game = store.game()
+    players = {uid: p for uid, p in game["players"].items() if p["tracks"]}
+    if len(players) < 2:
+        raise HTTPException(409, "at least two players with songs are needed")
+    game["rounds"] = g.build_rounds(players, _rng)
+    game.update({"cursor": 0, "revealed": False, "started_at": None})
+    _pick_device(game)
+    store.save_game(game)
+    return _play_current(game)
+
+
+@app.post("/api/game/reveal")
+def game_reveal():
+    game = _started_game()
+    store.save_game(g.reveal(game))
+    return _state()
+
+
+def _after_move(game: dict) -> dict:
+    if g.is_done(game):
+        store.save_game(game)
+        sp.pause()
+        return _state(done=True)
+    return _play_current(game)
+
+
+@app.post("/api/game/next")
+def game_next():
+    _require_auth()
+    game = _started_game()
+    if g.is_done(game):
+        raise HTTPException(409, "the game is over")
+    return _after_move(g.advance(game))
+
+
+@app.post("/api/game/skip")
+def game_skip():
+    _require_auth()
+    game = _started_game()
+    if g.is_done(game):
+        raise HTTPException(409, "the game is over")
+    return _after_move(g.skip(game))
+
+
+@app.post("/api/game/retry")
+def game_retry():
+    _require_auth()
+    game = _started_game()
+    _pick_device(game)
+    store.save_game(game)
+    return _play_current(game)
+
+
+@app.post("/api/game/pause")
+def game_pause():
+    _require_auth()
+    sp.pause()
+    return _state()
+
+
+@app.post("/api/game/again")
+def game_again():
+    _require_auth()
+    game = store.game()
+    players = {uid: p for uid, p in game["players"].items() if p["tracks"]}
+    if len(players) < 2:
+        raise HTTPException(409, "at least two players with songs are needed")
+    game["rounds"] = g.build_rounds(players, _rng)
+    game.update({"cursor": 0, "revealed": False, "started_at": None})
+    if not game.get("device_id"):
+        _pick_device(game)
+    store.save_game(game)
+    return _play_current(game)
+
+
+@app.post("/api/game/new")
+def game_new():
+    store.clear_game()
+    return _state()
+
+
+@app.get("/api/player/now")
+def player_now():
+    _require_auth()
+    return _state(now=sp.now_playing())
 
 
 # ---- static ---------------------------------------------------------------
