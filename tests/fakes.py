@@ -1,0 +1,78 @@
+"""A Spotify stand-in for route tests: spends no quota, records what was asked."""
+
+from __future__ import annotations
+
+import copy
+
+from wrapped_who.spotify import Cooldown, SpotifyError
+
+
+class FakeSpotify:
+    def __init__(self, *, authed=True, user_id="host", items=None, names=None,
+                 devices=None, play_error=None, block=None, collaborative=True):
+        self._authed = authed
+        self._user_id = user_id
+        self.items = items or []            # raw entries served by playlist_items
+        self.names = names or {}            # user_id -> display name; missing → None
+        self._devices = devices if devices is not None else [{"id": "d1", "is_active": True, "name": "Kitchen"}]
+        self.play_error = play_error        # SpotifyError to raise on play(), once set
+        self.block = block                  # block_reason() text; any call raises Cooldown
+        self._collaborative = collaborative
+        self.spent = 0
+        self.calls: list[tuple] = []
+
+    def _call(self, *entry):
+        if self.block:
+            raise Cooldown(self.block)
+        self.calls.append(entry)
+        self.spent += 1
+
+    def authed(self):
+        return self._authed
+
+    def user_id(self):
+        return self._user_id if self._authed else None
+
+    def spent_today(self):
+        return self.spent
+
+    def block_reason(self):
+        return self.block
+
+    def start_auth(self, client_id):
+        self.calls.append(("start_auth", client_id))
+        return "https://accounts.spotify.com/authorize?state=s1"
+
+    def finish_auth(self, code, state):
+        self.calls.append(("finish_auth", code, state))
+        if state != "s1":
+            raise SpotifyError(400, "sign-in state mismatch — start again")
+        self._authed = True
+
+    def create_playlist(self, name):
+        self._call("create_playlist", name)
+        return {"id": "p1", "name": name, "collaborative": self._collaborative}
+
+    def playlist_items(self, playlist_id, max_pages=5):
+        self._call("playlist_items", playlist_id)
+        return copy.deepcopy(self.items)
+
+    def user_display_name(self, user_id):
+        self._call("user_display_name", user_id)
+        return self.names.get(user_id)
+
+    def devices(self):
+        self._call("devices")
+        return copy.deepcopy(self._devices)
+
+    def play(self, uri, device_id=None):
+        self._call("play", uri, device_id)
+        if self.play_error:
+            raise self.play_error
+
+    def pause(self):
+        self._call("pause")
+
+    def now_playing(self):
+        self._call("now_playing")
+        return {"is_playing": True, "item": {"name": "Something"}}
