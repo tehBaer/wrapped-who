@@ -36,13 +36,36 @@ function trackFor(g, rnd) {
 
 function songs(n) { return `${n} song${n === 1 ? "" : "s"}`; }
 
-function loginHtml(st) {
+// A Client ID is 32 letters and numbers; the server enforces the same shape.
+const CID_RE = /^[A-Za-z0-9]{32}$/;
+
+function cidHint(v) {
+  if (!v) return "";
+  return CID_RE.test(v) ? "Looks right — 32 characters." : "A Client ID is 32 letters and numbers.";
+}
+
+function loginHtml(st, isBusy) {
   return `<div class="card">
-    <h2>Sign in to Spotify</h2>
-    <p class="muted">Create an app at developer.spotify.com, add this redirect URI, then paste its Client ID.</p>
-    <p class="link">${esc(st.redirect_uri)}</p>
-    <input type="text" id="client-id" placeholder="Client ID" autocomplete="off">
-    <button class="primary" data-action="login">Sign in</button>
+    <h2>Connect Spotify</h2>
+    <ol class="setup-steps">
+      <li>Create an app at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a>,
+        tick <b>Web API</b>, and add this exact Redirect URI:
+        <div class="row">
+          <code id="redirect-uri">${esc(st.redirect_uri)}</code>
+          <button class="small" data-action="copy-redirect">Copy</button>
+        </div>
+      </li>
+      <li>Paste its Client ID:
+        <div class="row">
+          <input type="text" id="client-id" placeholder="Client ID" autocomplete="off" spellcheck="false">
+        </div>
+        <p id="client-id-hint" class="muted"></p>
+      </li>
+      <li>
+        <button class="primary" data-action="login" ${isBusy ? "disabled" : ""}>Log in with Spotify</button>
+        <p class="muted">You'll approve on Spotify's site and land straight back here.</p>
+      </li>
+    </ol>
   </div>`;
 }
 
@@ -165,9 +188,21 @@ function screenHtml(st, isBusy) {
 
 // ---- wiring ---------------------------------------------------------------
 
+function setCidHint(v) {
+  const el = document.getElementById("client-id-hint");
+  if (el) el.textContent = cidHint(v);
+}
+
 function render() {
   if (!state) return;
+  // A half-typed Client ID must survive the re-render a focus refresh causes —
+  // screenHtml stays pure, so carrying it across is render's job, like the timer.
+  const typed = (document.getElementById("client-id") || {}).value || "";
   document.getElementById("app").innerHTML = screenHtml(state, busy);
+  if (typed) {
+    const cid = document.getElementById("client-id");
+    if (cid) { cid.value = typed; setCidHint(typed.trim()); }
+  }
   clearInterval(tick);
   if (screenFor(state) === "round" && state.game.started_at) {
     tick = setInterval(() => {
@@ -214,13 +249,30 @@ async function copyLink() {
   } catch (e) { /* user cancelled the share sheet */ }
 }
 
+async function copyRedirect() {
+  const el = document.getElementById("redirect-uri");
+  if (!el) return;
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(el.textContent);
+      toast = "Redirect URI copied"; render(); return;
+    }
+  } catch (e) { /* fall through to manual selection */ }
+  // No clipboard (or it refused): select it so a long-press can copy by hand.
+  const r = document.createRange(); r.selectNode(el);
+  const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+}
+
 const actions = {
   login: async () => {
     // /api/auth/start answers {auth_url}, not a state — hence request(), not api().
-    const id = (document.getElementById("client-id") || {}).value || "";
-    const r = await request("POST", "/api/auth/start", { client_id: id.trim() });
+    // Blank is allowed: the server falls back to a Client ID it already stored.
+    const id = ((document.getElementById("client-id") || {}).value || "").trim();
+    if (id && !CID_RE.test(id)) { toast = cidHint(id); render(); return; }
+    const r = await request("POST", "/api/auth/start", { client_id: id });
     if (r && r.auth_url) window.location.href = r.auth_url;
   },
+  "copy-redirect": copyRedirect,
   create: () => api("POST", "/api/playlist", { name: (document.getElementById("playlist-name") || {}).value || "" }),
   read: () => api("POST", "/api/playlist/read"),
   copy: copyLink,
@@ -247,6 +299,12 @@ document.addEventListener("change", (ev) => {
   if (input && input.dataset && input.dataset.rename) {
     api("PATCH", `/api/players/${encodeURIComponent(input.dataset.rename)}`, { name: input.value });
   }
+});
+
+// The hint updates only its own element's text — never a re-render, which
+// would take the focus out of the field mid-typing.
+document.addEventListener("input", (ev) => {
+  if (ev.target && ev.target.id === "client-id") setCidHint(ev.target.value.trim());
 });
 
 if (typeof window !== "undefined" && window.addEventListener) {

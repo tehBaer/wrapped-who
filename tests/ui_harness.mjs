@@ -18,7 +18,7 @@ const ctx = {
 ctx.window.document = ctx.document;
 vm.createContext(ctx);
 vm.runInContext(src, ctx);
-const { screenHtml, screenFor, fmtClock } = ctx;
+const { screenHtml, screenFor, fmtClock, cidHint } = ctx;
 
 let failures = 0;
 function check(name, cond) {
@@ -41,6 +41,18 @@ const login = screenHtml({ ...base, auth: false, game: emptyGame }, false);
 check("L1 login screen", screenFor({ ...base, auth: false, game: emptyGame }) === "login");
 check("L2 login shows redirect uri", login.includes("https://x/auth/callback"));
 check("L3 login has no Start", !login.includes('data-action="start"'));
+// Onboarding follows sortify's shape: numbered steps, a real dashboard link,
+// the redirect URI copyable rather than hand-transcribed on a phone.
+check("L4 links to the dashboard in a new tab",
+  login.includes('href="https://developer.spotify.com/dashboard"') && login.includes('rel="noopener"'));
+check("L5 numbered steps", login.includes('<ol class="setup-steps">') && (login.match(/<li>/g) || []).length === 3);
+check("L6 redirect uri is copyable", login.includes('data-action="copy-redirect"') && login.includes('id="redirect-uri"'));
+check("L7 client id field and its hint slot", login.includes('id="client-id"') && login.includes('id="client-id-hint"'));
+check("L8 hint slot starts empty", /id="client-id-hint" class="muted"><\/p>/.test(login));
+check("L9 client id hints", cidHint("") === "" && cidHint("nope") === "A Client ID is 32 letters and numbers."
+  && cidHint("a".repeat(32)) === "Looks right — 32 characters.");
+check("L10 login disabled while busy",
+  /data-action="login"[^>]*disabled/.test(screenHtml({ ...base, auth: false, game: emptyGame }, true)));
 
 // S: setup
 const s0 = screenHtml({ ...base, game: emptyGame }, false);
