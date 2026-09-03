@@ -402,6 +402,25 @@ class Spotify:
             return None
         return profile.get("display_name") or None
 
+    def tracks_by_ids(self, ids: list[str]) -> list[dict]:
+        """Raw track objects for known ids, in the order asked, 50 per call.
+        The catalogue, not anyone's playlist — Development Mode allows it.
+        Ids Spotify can't resolve come back as null and are dropped."""
+        out: list[dict] = []
+        for i in range(0, len(ids), 50):
+            chunk = ids[i:i + 50]
+            data = self.request("GET", "/tracks", params={"ids": ",".join(chunk)}) or {}
+            out.extend(t for t in (data.get("tracks") or []) if t)
+        return out
+
+    def search_track(self, query: str) -> dict | None:
+        """Best match for a pasted title, or None. One call per query — the
+        host sees what matched before it counts."""
+        data = self.request("GET", "/search", params={
+            "q": query, "type": "track", "limit": 1, "market": "NO"}) or {}
+        items = (data.get("tracks") or {}).get("items") or []
+        return items[0] if items else None
+
     def devices(self) -> list[dict]:
         return (self.request("GET", "/me/player/devices") or {}).get("devices") or []
 

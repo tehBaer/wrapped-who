@@ -10,11 +10,13 @@ from wrapped_who.spotify import Cooldown, SpotifyError
 class FakeSpotify:
     def __init__(self, *, authed=True, user_id="host", items=None, names=None,
                  devices=None, play_error=None, block=None, collaborative=True,
-                 finish_auth_error=None, pause_error=None):
+                 finish_auth_error=None, pause_error=None, catalog=None, search=None):
         self._authed = authed
         self._user_id = user_id
         self.items = items or []            # raw entries served by playlist_items
         self.names = names or {}            # user_id -> display name; missing → None
+        self.catalog = catalog or {}        # track id -> raw track, for tracks_by_ids
+        self.search = search or {}          # query -> raw track, for search_track; missing → None
         self._devices = devices if devices is not None else [{"id": "d1", "is_active": True, "name": "Kitchen"}]
         self.play_error = play_error        # SpotifyError to raise on play(), once set
         self.block = block                  # block_reason() text; any call raises Cooldown
@@ -65,6 +67,15 @@ class FakeSpotify:
     def user_display_name(self, user_id):
         self._call("user_display_name", user_id)
         return self.names.get(user_id)
+
+    def tracks_by_ids(self, ids):
+        self._call("tracks_by_ids", tuple(ids))
+        return [copy.deepcopy(self.catalog[i]) for i in ids if i in self.catalog]
+
+    def search_track(self, query):
+        self._call("search_track", query)
+        hit = self.search.get(query)
+        return copy.deepcopy(hit) if hit else None
 
     def devices(self):
         self._call("devices")

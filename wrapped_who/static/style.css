@@ -28,6 +28,8 @@ button:disabled { opacity: .45; }
 .player input { padding: .55rem .7rem; }
 .link { word-break: break-all; font-size: .9rem; color: var(--accent); }
 a { color: var(--accent); }
+textarea { width: 100%; font: inherit; padding: .8rem .9rem; border-radius: 10px; resize: vertical;
+           background: #101010; color: inherit; border: 1px solid #2a2a2a; line-height: 1.4; }
 .setup-steps { margin: 0; padding-left: 1.3rem; display: flex; flex-direction: column; gap: 1.1rem; }
 .setup-steps li { line-height: 1.45; }
 .setup-steps .row { margin-top: .6rem; align-items: stretch; }

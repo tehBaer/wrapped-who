@@ -98,9 +98,18 @@ function setupHtml(st, isBusy) {
   }).join("");
   const roster = `<div class="card"><h2>Players</h2>
     ${ids.length ? `<div class="roster">${rows}</div>` : `<p class="muted">Nobody has added songs yet.</p>`}</div>`;
+  // Friends only ever send a link; the host pastes what they sent. Links are
+  // exact, titles are searched, and the result line says what matched.
+  const a = st.added;
+  const summary = a ? `<p class="muted">${esc(a.name)} · ${a.found} found${a.unmatched.length ? ` · not found: ${esc(a.unmatched.join(", "))}` : ""}</p>` : "";
+  const add = `<div class="card"><h2>Add a friend</h2>
+    <input type="text" id="friend-name" placeholder="Their name" autocomplete="off">
+    <textarea id="friend-text" rows="5" placeholder="Paste their songs, one per line — song links or titles"></textarea>
+    <button class="primary" data-action="add" ${isBusy ? "disabled" : ""}>Add their songs</button>
+    <p class="muted">Links are exact. Titles are searched, about a call each — a minute per friend.</p>${summary}</div>`;
   const ready = ids.filter((u) => g.players[u].tracks.length).length >= 2 && !isBusy;
   const start = `<button class="primary huge" data-action="start" ${ready ? "" : "disabled"}>Start game</button>`;
-  return playlist + roster + start;
+  return playlist + roster + add + start;
 }
 
 function fmtAgo(ts) {
@@ -197,12 +206,17 @@ function render() {
   if (!state) return;
   // A half-typed Client ID must survive the re-render a focus refresh causes —
   // screenHtml stays pure, so carrying it across is render's job, like the timer.
-  const typed = (document.getElementById("client-id") || {}).value || "";
-  document.getElementById("app").innerHTML = screenHtml(state, busy);
-  if (typed) {
-    const cid = document.getElementById("client-id");
-    if (cid) { cid.value = typed; setCidHint(typed.trim()); }
+  const keep = {};
+  for (const id of ["client-id", "friend-name", "friend-text"]) {
+    const el = document.getElementById(id);
+    if (el && el.value) keep[id] = el.value;
   }
+  document.getElementById("app").innerHTML = screenHtml(state, busy);
+  for (const id of Object.keys(keep)) {
+    const el = document.getElementById(id);
+    if (el) el.value = keep[id];
+  }
+  if (keep["client-id"]) setCidHint(keep["client-id"].trim());
   clearInterval(tick);
   if (screenFor(state) === "round" && state.game.started_at) {
     tick = setInterval(() => {
@@ -273,6 +287,19 @@ const actions = {
     if (r && r.auth_url) window.location.href = r.auth_url;
   },
   "copy-redirect": copyRedirect,
+  add: async () => {
+    const name = ((document.getElementById("friend-name") || {}).value || "").trim();
+    const text = (document.getElementById("friend-text") || {}).value || "";
+    if (!name) { toast = "Whose songs are these? Type their name."; render(); return; }
+    if (!text.trim()) { toast = "Paste their songs first."; render(); return; }
+    const r = await api("POST", "/api/players/add", { name, text });
+    if (r) {
+      // Added: clear the box for the next friend. (On failure the fields
+      // survive the re-render — ten typed lines are not lost to a 429.)
+      const n = document.getElementById("friend-name"), t = document.getElementById("friend-text");
+      if (n) n.value = ""; if (t) t.value = "";
+    }
+  },
   create: () => api("POST", "/api/playlist", { name: (document.getElementById("playlist-name") || {}).value || "" }),
   read: () => api("POST", "/api/playlist/read"),
   copy: copyLink,

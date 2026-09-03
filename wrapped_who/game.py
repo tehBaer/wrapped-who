@@ -6,7 +6,17 @@ they are given and hand it back so a route can `save_game(advance(game))`.
 
 from __future__ import annotations
 
+import re
+
 PLAYLIST_URL = "https://open.spotify.com/playlist/"
+
+# Spotify ids are 22 base-62 characters. Links may carry an /intl-xx/ segment
+# and a ?si= tail; URIs are bare.
+_ID = r"([A-Za-z0-9]{22})"
+_TRACK_LINK = re.compile(r"(?:open\.spotify\.com/(?:intl-[a-z]+/)?track/|spotify:track:)" + _ID)
+_PLAYLIST_LINK = re.compile(r"(?:open\.spotify\.com/(?:intl-[a-z]+/)?playlist/|spotify:playlist:)" + _ID)
+_NUMBERING = re.compile(r"^\s*(?:\d+\s*[.):-]|[-*•])\s*")
+PASTE_PREFIX = "paste:"
 
 
 def playlist_url(playlist_id: str) -> str:
@@ -33,6 +43,44 @@ def track_from_item(entry: dict) -> dict | None:
         "cover": images[0].get("url") if images else None,
         "duration_ms": int(item.get("duration_ms") or 0),
     }
+
+
+def parse_paste(text: str) -> dict:
+    """Sort a pasted blob into what it holds, in order, without duplicates.
+
+    Returns {"tracks": [id], "playlists": [id], "queries": [str]}. A line
+    with a track link is exact; a playlist link is noted so the caller can
+    say why it can't be read; anything else is a song to search for, with
+    "1." / "- " numbering stripped so a copied top-10 list pastes as-is.
+    """
+    tracks: list[str] = []
+    playlists: list[str] = []
+    queries: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        hit = _TRACK_LINK.search(line)
+        if hit:
+            if hit.group(1) not in tracks:
+                tracks.append(hit.group(1))
+            continue
+        hit = _PLAYLIST_LINK.search(line)
+        if hit:
+            if hit.group(1) not in playlists:
+                playlists.append(hit.group(1))
+            continue
+        q = _NUMBERING.sub("", line).strip()
+        if q and q not in queries:
+            queries.append(q)
+    return {"tracks": tracks, "playlists": playlists, "queries": queries}
+
+
+def player_key(name: str) -> str:
+    """Roster key for a pasted friend: stable for the same name, so pasting
+    again replaces their list instead of adding a second copy of them."""
+    slug = "".join(ch for ch in name.lower() if ch.isalnum())[:24]
+    return PASTE_PREFIX + (slug or "friend")
 
 
 def group_items(entries: list[dict], names: dict[str, str],

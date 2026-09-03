@@ -1,0 +1,119 @@
+"""POST /api/players/add — the host pastes what a friend sent.
+
+Friends only ever send something; the host pastes it. Links are exact and
+cost one batch call; titles are searched, one call each, and the response
+says what matched so a wrong version is caught before it becomes a round.
+"""
+
+import pytest
+from fastapi.testclient import TestClient
+
+import wrapped_who.app as appmod
+from tests.fakes import FakeSpotify
+
+# 22 base-62 chars, the shape of a real id.
+A = "t000000000000000000001"
+B = "t000000000000000000002"
+C = "t000000000000000000003"
+PL = "p000000000000000000001"
+
+
+def raw(track_id, name, artist="Yes"):
+    return {"id": track_id, "uri": f"spotify:track:{track_id}", "name": name,
+            "duration_ms": 1000, "artists": [{"name": artist}],
+            "album": {"images": [{"url": f"https://i/{track_id}"}]}}
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    from wrapped_who.store import Store
+    monkeypatch.setattr(appmod, "store", Store(str(tmp_path / "data")))
+    fake = FakeSpotify(
+        catalog={A: raw(A, "Roundabout"), B: raw(B, "Heart of the Sunrise"), C: raw(C, "Siberian Khatru")},
+        search={"Roundabout Yes": raw(A, "Roundabout"), "Close to the Edge": raw(C, "Close to the Edge")},
+    )
+    monkeypatch.setattr(appmod, "sp", fake)
+    appmod.store.save_tokens({"refresh_token": "r", "user_id": "host", "display_name": "Bjørn"})
+    return TestClient(appmod.app), fake
+
+
+def test_links_are_exact_one_batch_call_paste_order_kept(client):
+    c, fake = client
+    text = f"https://open.spotify.com/track/{B}?si=xyz\nspotify:track:{A}\nhttps://open.spotify.com/intl-no/track/{C}"
+    r = c.post("/api/players/add", json={"name": "Kari", "text": text})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["added"] == {"name": "Kari", "key": "paste:kari", "found": 3, "unmatched": [], "playlists": []}
+    player = body["game"]["players"]["paste:kari"]
+    assert player["name"] == "Kari"
+    assert [t["id"] for t in player["tracks"]] == [B, A, C]
+    assert player["tracks"][0] == {"id": B, "uri": f"spotify:track:{B}", "title": "Heart of the Sunrise",
+                                   "artists": ["Yes"], "cover": f"https://i/{B}", "duration_ms": 1000}
+    assert fake.calls == [("tracks_by_ids", (B, A, C))]
+
+
+def test_titles_are_searched_one_call_each_and_misses_reported(client):
+    c, fake = client
+    text = "1. Roundabout Yes\n2) Close to the Edge\n- Nothing By Nobody"
+    r = c.post("/api/players/add", json={"name": "Ola", "text": text})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["added"]["found"] == 2
+    assert body["added"]["unmatched"] == ["Nothing By Nobody"]
+    assert [t["id"] for t in body["game"]["players"]["paste:ola"]["tracks"]] == [A, C]
+    assert fake.calls == [("search_track", "Roundabout Yes"), ("search_track", "Close to the Edge"),
+                          ("search_track", "Nothing By Nobody")]
+
+
+def test_limit_caps_the_list_and_stops_searching(client):
+    c, fake = client
+    text = f"spotify:track:{B}\nRoundabout Yes\nClose to the Edge\nNothing By Nobody"
+    r = c.post("/api/players/add", json={"name": "Per", "text": text, "limit": 2})
+    assert r.status_code == 200
+    assert [t["id"] for t in r.json()["game"]["players"]["paste:per"]["tracks"]] == [B, A]
+    # One batch for the link, one search to reach the cap — the rest never spent.
+    assert fake.calls == [("tracks_by_ids", (B,)), ("search_track", "Roundabout Yes")]
+
+
+def test_duplicates_collapse_across_links_and_titles(client):
+    c, fake = client
+    text = f"spotify:track:{A}\nhttps://open.spotify.com/track/{A}\nRoundabout Yes"
+    r = c.post("/api/players/add", json={"name": "Kari", "text": text})
+    assert [t["id"] for t in r.json()["game"]["players"]["paste:kari"]["tracks"]] == [A]
+    assert r.json()["added"]["found"] == 1
+
+
+def test_same_name_again_replaces_not_appends_and_resets_rounds(client):
+    c, fake = client
+    c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:track:{A}"})
+    game = appmod.store.game()
+    game.update({"rounds": [{"track_id": A, "owners": ["paste:kari"], "skipped": False}], "cursor": 1})
+    appmod.store.save_game(game)
+    r = c.post("/api/players/add", json={"name": "kari", "text": f"spotify:track:{B}"})
+    g = r.json()["game"]
+    assert list(g["players"]) == ["paste:kari"]
+    assert [t["id"] for t in g["players"]["paste:kari"]["tracks"]] == [B]
+    assert g["rounds"] == [] and g["cursor"] == 0
+
+
+def test_playlist_link_alone_is_refused_with_a_reason_and_no_call(client):
+    c, fake = client
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"https://open.spotify.com/playlist/{PL}"})
+    assert r.status_code == 400
+    assert "playlist" in r.json()["detail"].lower()
+    assert fake.calls == []
+
+
+def test_blank_name_or_nothing_to_add_is_refused(client):
+    c, fake = client
+    assert c.post("/api/players/add", json={"name": "  ", "text": f"spotify:track:{A}"}).status_code == 400
+    assert c.post("/api/players/add", json={"name": "Kari", "text": "\n  \n"}).status_code == 400
+    assert fake.calls == []
+
+
+def test_cooldown_makes_add_429(client):
+    c, fake = client
+    fake.block = "in Spotify cooldown (~1h left)"
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:track:{A}"})
+    assert r.status_code == 429
+    assert "paste:kari" not in appmod.store.game()["players"]

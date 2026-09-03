@@ -211,6 +211,65 @@ def player_delete(user_id: str):
     return _state()
 
 
+class PlayerAdd(BaseModel):
+    name: str
+    text: str
+    limit: int = 10
+
+
+@app.post("/api/players/add")
+def player_add(body: PlayerAdd):
+    """The host pastes what a friend sent; the friend does nothing else.
+
+    Track links are exact and cost one batch call per 50. Titles are
+    searched, one call each, and only until the list is full — a top-10
+    with three links costs 1 + 7 calls. Misses are returned, not hidden,
+    so a wrong version is caught before it becomes a round. Nothing is
+    added to any Spotify playlist: the songs land in the game under the
+    friend's name, which is what makes them theirs.
+    """
+    _require_auth()
+    name = body.name.strip()[:40]
+    if not name:
+        raise HTTPException(400, "whose songs are these? a name is needed")
+    parsed = g.parse_paste(body.text)
+    if not parsed["tracks"] and not parsed["queries"]:
+        if parsed["playlists"]:
+            raise HTTPException(400, "playlist links can't be read yet — paste the songs "
+                                     "themselves, as links or titles, one per line")
+        raise HTTPException(400, "paste their songs first — one per line")
+    limit = max(1, min(body.limit, 100))
+    found: list[dict] = []
+    seen: set[str] = set()
+    unmatched: list[str] = []
+
+    def keep(raw: dict) -> None:
+        track = g.track_from_item({"item": raw})
+        if track and track["id"] not in seen and len(found) < limit:
+            seen.add(track["id"])
+            found.append(track)
+
+    if parsed["tracks"]:
+        for raw in sp.tracks_by_ids(parsed["tracks"][:limit]):
+            keep(raw)
+    for query in parsed["queries"]:
+        if len(found) >= limit:
+            break
+        hit = sp.search_track(query)
+        if hit:
+            keep(hit)
+        else:
+            unmatched.append(query)
+    game = store.game()
+    key = g.player_key(name)
+    game["players"][key] = {"name": name, "tracks": found}
+    # A changed roster invalidates any rounds already built, as a Read does.
+    game.update({"rounds": [], "cursor": 0, "revealed": False, "started_at": None})
+    store.save_game(game)
+    return _state(added={"name": name, "key": key, "found": len(found),
+                         "unmatched": unmatched, "playlists": parsed["playlists"]})
+
+
 # ---- game -----------------------------------------------------------------
 
 _rng = random.SystemRandom()

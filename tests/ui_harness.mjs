@@ -101,6 +101,16 @@ check("F2 banner when set", screenHtml({ ...base, banner: "in Spotify cooldown (
 check("F3 clock", fmtClock(0) === "0:00" && fmtClock(65) === "1:05" && fmtClock(600) === "10:00");
 check("F4 escapes html", !screenHtml({ ...base, game: { ...roster, players: { ...players, u1: { ...players.u1, name: "<b>x</b>" } } } }, false).includes("<b>x</b>"));
 
+// A: add-a-friend — the host pastes what a friend sent; nothing is asked of
+// the friend beyond sending it. Links are exact, titles are searched.
+const setupA = screenHtml({ ...base, game: roster }, false);
+check("A1 add card with name, paste box and Add", setupA.includes('id="friend-name"') && setupA.includes('id="friend-text"') && setupA.includes('data-action="add"'));
+check("A2 add disabled while busy", /data-action="add"[^>]*disabled/.test(screenHtml({ ...base, game: roster }, true)));
+const added = screenHtml({ ...base, game: roster, added: { name: "Kari <b>", key: "paste:kari", found: 9, unmatched: ["Voodoo Chile"], playlists: [] } }, false);
+check("A3 added summary names, counts, lists misses, escaped", added.includes("Kari &lt;b&gt; · 9 found") && added.includes("not found: Voodoo Chile") && !added.includes("Kari <b>"));
+check("A4 no summary without an add", !setupA.includes("found"));
+check("A5 setup still ends with Start", setupA.lastIndexOf('data-action="start"') > setupA.lastIndexOf('data-action="add"'));
+
 // C: css — every button rule's touch target is at least 56px tall (Skip and
 // Pause are tapped every round; a sub-56px rule here is a real defect, not a
 // style choice — see task-8 fix round 1).
