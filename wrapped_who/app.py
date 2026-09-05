@@ -211,6 +211,44 @@ def player_delete(user_id: str):
     return _state()
 
 
+COPIER = os.environ.get("WRAPPED_WHO_COPIER",
+                        os.path.expanduser("~/wwshots/cliptest/copylist.py"))
+COPIER_PYTHON = os.environ.get("WRAPPED_WHO_COPIER_PYTHON",
+                               "/home/mbp2016/kode/spotify/sortify/.venv/bin/python")
+COPY_TIMEOUT = 420  # the measured copy took 261s; the client alone can take 80s to paint
+
+
+def copy_playlist_ids(playlist_id: str, limit: int) -> list[str]:
+    """A friend's playlist, read by the box's own desktop client.
+
+    The API refuses other users' playlists in Development Mode; the host's
+    client can open anything shared with them. copylist.py drives it —
+    select all, copy — and prints the track ids in display order. Zero
+    API calls; a few minutes; the client-ui lock keeps it from racing the
+    folder tooling. Failure is one plain line for the host, never a retry.
+    """
+    import json
+    import subprocess
+    try:
+        r = subprocess.run([COPIER_PYTHON, COPIER, playlist_id, str(limit)],
+                           capture_output=True, text=True, timeout=COPY_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "the box gave up reading that playlist after 7 minutes — "
+                                 "paste the songs instead")
+    try:
+        data = json.loads(r.stdout or "{}")
+    except ValueError:
+        data = {}
+    if r.returncode or not isinstance(data.get("ids"), list):
+        log.warning("copier failed rc=%s out=%r err=%r", r.returncode, r.stdout[-200:], r.stderr[-300:])
+        raise HTTPException(502, "the box couldn't read that playlist"
+                                 f"{': ' + data['error'] if data.get('error') else ''} — paste the songs instead")
+    return data["ids"]
+
+
+copier = copy_playlist_ids  # tests swap in a fake
+
+
 class PlayerAdd(BaseModel):
     name: str
     text: str
