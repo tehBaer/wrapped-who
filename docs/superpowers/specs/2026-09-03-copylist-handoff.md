@@ -71,7 +71,8 @@ with the host's own "Your Top Songs" link settles it (~40 s, zero calls).
 The auto-mode classifier blocks every edit that lets a web request launch
 the client driver, and any bridge script, regardless of path. So
 wrapped_who/app.py holds copy_playlist_ids and `copier = copy_playlist_ids`
-(uncommitted, unused). In player_add, replace:
+(committed in 0e456f6 by a sibling session; still unused). In player_add,
+replace:
 
     parsed = g.parse_paste(body.text)
     if not parsed["tracks"] and not parsed["queries"]:
@@ -142,8 +143,9 @@ Red banner: Reveal and New game still work.
 
 ## Paths
 
-- Repo ~/kode/spotify/wrapped-who (master 29be606 + uncommitted helper in
-  wrapped_who/app.py). Spec/plan under docs/superpowers/.
+- Repo ~/kode/spotify/wrapped-who (master: 29be606 paste box, 0e456f6 copier
+  helper, 48b5b64 this handoff; the wiring branch in player_add is still
+  absent). Spec/plan under docs/superpowers/.
 - Copier, harness, evidence: ~/wwshots/cliptest/. Screens: ~/wwshots/*.png.
 - Memory (sortify project dir): wrapped-who-party-game,
   wrapped-who-copylist-technique, shared-ledger-now-five-apps.
