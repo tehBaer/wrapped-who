@@ -7,20 +7,23 @@ serve puts TLS in front of it on :10805.
 
 from __future__ import annotations
 
+import copy
 import html
 import logging
 import os
 import random
 import re
 import time
+from typing import Literal
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import game as g
+from . import guests
 from .spotify import DAILY_CAP, REDIRECT_URI, AuthNeeded, Cooldown, Spotify, SpotifyError
 from .store import GAME_LOCK, Store
 
@@ -29,16 +32,37 @@ log = logging.getLogger("uvicorn.error")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9]{32}$")
 
+GUEST_ORIGIN = os.environ.get("WRAPPED_WHO_GUEST_ORIGIN",
+                              "https://mbp.tail916fc5.ts.net:8443/guess").rstrip("/")
+
 store = Store()
 sp = Spotify(store)
 app = FastAPI(title="Guess Who?")
 
 
+def _now() -> float:
+    """The guest-key clock. Module-level so one monkeypatch moves it for both
+    sockets: the guest app calls `app._now()` at request time."""
+    return time.time()
+
+
 # ---- state & errors -------------------------------------------------------
+
+
+def _host_view(game: dict) -> dict:
+    """The game as the host page sees it: a copy, with the phones' cookie
+    values replaced by the player ids they hold. Cookies never leave the server."""
+    view = copy.deepcopy(game)
+    if view.get("guest"):
+        view["guest"]["devices"] = sorted(set(view["guest"]["devices"].values()))
+    return view
 
 
 def _state(**extra) -> dict:
     tokens = store.tokens()
+    game = store.game()
+    now = _now()
+    running = bool(game["rounds"]) and not game["lobby"] and not g.is_done(game)
     return {
         "auth": sp.authed(),
         "user_id": sp.user_id(),
@@ -46,7 +70,12 @@ def _state(**extra) -> dict:
         "redirect_uri": REDIRECT_URI,
         "budget": {"spent": sp.spent_today(), "cap": DAILY_CAP},
         "banner": sp.block_reason(),
-        "game": store.game(),
+        "game": _host_view(game),
+        "guest_link": guests.guest_link(GUEST_ORIGIN, game, now),
+        "guest_link_ended": bool(game["guest"]) and not guests.guest_live(game, now),
+        "guessed": g.guessed_count(game) if running else None,
+        "scores": g.scores(game),
+        "group_score": g.group_score(game),
         **extra,
     }
 
@@ -149,39 +178,52 @@ class PlayerRename(BaseModel):
 @app.post("/api/playlist")
 def playlist_create(body: PlaylistCreate):
     _require_auth()
-    game = store.game()
-    if game["playlist"]:
-        raise HTTPException(409, "this game already has a playlist — start a New game first")
+    taken = "this game already has a playlist — start a New game first"
+    with GAME_LOCK:
+        if store.game()["playlist"]:
+            raise HTTPException(409, taken)
     name = body.name.strip() or "Guess Who?"
     created = sp.create_playlist(name)
-    game["playlist"] = {"id": created["id"], "name": created["name"],
-                        "url": g.playlist_url(created["id"]),
-                        "collaborative": created["collaborative"]}
-    store.save_game(game)
+    with GAME_LOCK:
+        game = store.game()
+        if game["playlist"]:
+            raise HTTPException(409, taken)
+        game["playlist"] = {"id": created["id"], "name": created["name"],
+                            "url": g.playlist_url(created["id"]),
+                            "collaborative": created["collaborative"]}
+        store.save_game(game)
     return _state()
 
 
 @app.post("/api/playlist/read")
 def playlist_read():
     _require_auth()
+    # Spotify first, without the lock: a slow read must not stall guesses.
     with GAME_LOCK:
         game = store.game()
         if not game["playlist"]:
             raise HTTPException(409, "create the playlist first")
-        entries = sp.playlist_items(game["playlist"]["id"])
-        tokens = store.tokens()
-        names: dict[str, str] = {}
-        if tokens.get("user_id"):
-            names[tokens["user_id"]] = tokens.get("display_name") or tokens["user_id"]
-        # Look up only ids the roster has never named — a repeat read is one call.
-        for entry in entries:
-            uid = (entry.get("added_by") or {}).get("id")
-            # Only adders with at least one playable item get a lookup — a friend
-            # whose sole entry is a local file is skipped entirely, and a call to
-            # name them would be a call for nothing.
-            if uid and uid not in names and uid not in game["players"] \
-                    and g.track_from_item(entry) is not None:
-                names[uid] = sp.user_display_name(uid) or uid
+        playlist_id = game["playlist"]["id"]
+        known = set(game["players"])
+    entries = sp.playlist_items(playlist_id)
+    tokens = store.tokens()
+    names: dict[str, str] = {}
+    if tokens.get("user_id"):
+        names[tokens["user_id"]] = tokens.get("display_name") or tokens["user_id"]
+    # Look up only ids the roster has never named — a repeat read is one call.
+    for entry in entries:
+        uid = (entry.get("added_by") or {}).get("id")
+        # Only adders with at least one playable item get a lookup — a friend
+        # whose sole entry is a local file is skipped entirely, and a call to
+        # name them would be a call for nothing.
+        if uid and uid not in names and uid not in known \
+                and g.track_from_item(entry) is not None:
+            names[uid] = sp.user_display_name(uid) or uid
+    # Then merge into the game as it is now, not as it was before the calls.
+    with GAME_LOCK:
+        game = store.game()
+        if (game["playlist"] or {}).get("id") != playlist_id:
+            raise HTTPException(409, "the playlist changed while reading — read again")
         players, skipped = g.group_items(entries, names, existing=game["players"])
         # Pasted and joined players have no adder on the playlist; keep them.
         players.update({k: v for k, v in game["players"].items()
@@ -189,29 +231,41 @@ def playlist_read():
         game.update({"players": players, "read_at": time.time(),
                      "rounds": [], "cursor": 0, "revealed": False, "started_at": None})
         store.save_game(game)
-        return _state(read={"skipped": skipped, "players": len(players)})
+    return _state(read={"skipped": skipped, "players": len(players)})
 
 
 @app.patch("/api/players/{user_id}")
 def player_rename(user_id: str, body: PlayerRename):
-    game = store.game()
-    if user_id not in game["players"]:
-        raise HTTPException(404, "no such player")
-    name = body.name.strip()
-    if not name:
-        raise HTTPException(400, "a name is needed")
-    game["players"][user_id]["name"] = name[:40]
-    store.save_game(game)
+    with GAME_LOCK:
+        game = store.game()
+        if user_id not in game["players"]:
+            raise HTTPException(404, "no such player")
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(400, "a name is needed")
+        game["players"][user_id]["name"] = name[:40]
+        store.save_game(game)
     return _state()
+
+
+def _free_name(game: dict, player_id: str) -> None:
+    """Drop every phone holding `player_id`; that phone sees the join screen."""
+    guest = game.get("guest")
+    if guest:
+        guest["devices"] = {c: pid for c, pid in guest["devices"].items() if pid != player_id}
 
 
 @app.delete("/api/players/{user_id}")
 def player_delete(user_id: str):
-    game = store.game()
-    if user_id not in game["players"]:
-        raise HTTPException(404, "no such player")
-    del game["players"][user_id]
-    store.save_game(game)
+    with GAME_LOCK:
+        game = store.game()
+        if user_id not in game["players"]:
+            raise HTTPException(404, "no such player")
+        del game["players"][user_id]
+        _free_name(game, user_id)
+        if game.get("host_player") == user_id:
+            game["host_player"] = None
+        store.save_game(game)
     return _state()
 
 
@@ -302,47 +356,66 @@ def player_add(body: PlayerAdd):
             keep(hit)
         else:
             unmatched.append(query)
-    game = store.game()
     key = g.player_key(name)
-    game["players"][key] = {"name": name, "tracks": found}
-    # A changed roster invalidates any rounds already built, as a Read does.
-    game.update({"rounds": [], "cursor": 0, "revealed": False, "started_at": None})
-    store.save_game(game)
+    with GAME_LOCK:
+        game = store.game()
+        game["players"][key] = {"name": name, "tracks": found}
+        # A changed roster invalidates any rounds already built, as a Read does.
+        game.update({"rounds": [], "cursor": 0, "revealed": False, "started_at": None})
+        store.save_game(game)
     return _state(added={"name": name, "key": key, "found": len(found),
                          "unmatched": unmatched, "playlists": parsed["playlists"]})
 
 
 # ---- game -----------------------------------------------------------------
+#
+# Locking (no Spotify call while GAME_LOCK is held): every load-then-save of
+# the game happens under the lock, and every Spotify call happens outside it.
+# A route that needs both locks, saves, unlocks, calls Spotify, then — if the
+# answer must be stored — locks again, reloads, applies only that answer and
+# saves. So a slow Spotify call never stalls the guests' guesses, and a save
+# never writes back a stale copy over a guess recorded in the meantime.
 
 _rng = random.SystemRandom()
 
 
-def _play_current(game: dict) -> dict:
-    """Start the current round's song. Returns the state, with `error` set
-    to "no_device" or "premium" when Spotify refused — never retried here,
-    the host taps Retry."""
-    rnd = g.current_round(game)
-    if rnd is None:
-        raise HTTPException(409, "the game is over")
-    track = g.track_for_round(game, rnd)
-    try:
-        sp.play(track["uri"], game.get("device_id"))
-    except SpotifyError as exc:
-        if exc.status in (403, 404):
-            game["started_at"] = None
+def _activity(request: Request) -> None:
+    """Every write under /api/game/ is host activity and keeps a live guest
+    link alive. Polling GETs never do, and an ended link stays ended: only
+    New link (or Lobby / Own phones) makes a fresh one."""
+    if request.method == "GET":
+        return
+    with GAME_LOCK:
+        game = store.game()
+        now = _now()
+        if guests.guest_live(game, now):
+            guests.touch(game, now)
             store.save_game(game)
-            return _state(error="no_device" if exc.status == 404 else "premium",
-                          error_detail=exc.message)
-        raise
-    game["started_at"] = time.time()
-    store.save_game(game)
-    return _state()
 
 
-def _pick_device(game: dict) -> None:
-    devices = sp.devices()
-    active = [d for d in devices if d.get("is_active")] or devices
-    game["device_id"] = active[0].get("id") if active else None
+game_api = APIRouter(prefix="/api/game", dependencies=[Depends(_activity)])
+
+
+def _players_with_songs(game: dict) -> dict:
+    """409 when fewer than two players have songs — before anything changes."""
+    players = {uid: p for uid, p in game["players"].items() if p["tracks"]}
+    if len(players) < 2:
+        raise HTTPException(409, "at least two players with songs are needed")
+    return players
+
+
+def _new_rounds(game: dict) -> None:
+    """Fresh rounds (empty guesses, no group pick) from every player with songs."""
+    game["rounds"] = g.build_rounds(_players_with_songs(game), _rng)
+    game.update({"cursor": 0, "revealed": False, "started_at": None, "lobby": False})
+
+
+def _ensure_guest(game: dict) -> None:
+    """Keep a live guest key; replace an ended (or missing) one with a new
+    key and no phones."""
+    now = _now()
+    if not guests.guest_live(game, now):
+        game["guest"] = guests.new_guest(now)
 
 
 def _started_game() -> dict:
@@ -352,30 +425,182 @@ def _started_game() -> dict:
     return game
 
 
-@app.post("/api/game/start")
-def game_start():
-    _require_auth()
-    game = store.game()
-    players = {uid: p for uid, p in game["players"].items() if p["tracks"]}
-    if len(players) < 2:
-        raise HTTPException(409, "at least two players with songs are needed")
-    game["rounds"] = g.build_rounds(players, _rng)
-    game.update({"cursor": 0, "revealed": False, "started_at": None})
-    _pick_device(game)
-    store.save_game(game)
-    return _play_current(game)
+def _pick_device() -> None:
+    """Ask Spotify for a device (no lock held), then store only that answer."""
+    devices = sp.devices()
+    active = [d for d in devices if d.get("is_active")] or devices
+    device_id = active[0].get("id") if active else None
+    with GAME_LOCK:
+        game = store.game()
+        game["device_id"] = device_id
+        store.save_game(game)
 
 
-@app.post("/api/game/reveal")
-def game_reveal():
-    game = _started_game()
-    store.save_game(g.reveal(game))
+def _set_started(cursor: int, track_id: str, started_at: float | None) -> None:
+    """Store when the song started — only if the same round is still current."""
+    with GAME_LOCK:
+        game = store.game()
+        rnd = g.current_round(game)
+        if game["cursor"] == cursor and rnd is not None and rnd["track_id"] == track_id:
+            game["started_at"] = started_at
+            store.save_game(game)
+
+
+def _play_current() -> dict:
+    """Start the current round's song. Returns the state, with `error` set
+    to "no_device" or "premium" when Spotify refused — never retried here,
+    the host taps Retry. The caller must not hold GAME_LOCK."""
+    with GAME_LOCK:
+        game = store.game()
+        rnd = g.current_round(game)
+        if rnd is None:
+            raise HTTPException(409, "the game is over")
+        track = g.track_for_round(game, rnd)
+        cursor, device_id = game["cursor"], game.get("device_id")
+    try:
+        sp.play(track["uri"], device_id)
+    except SpotifyError as exc:
+        if exc.status in (403, 404):
+            _set_started(cursor, rnd["track_id"], None)
+            return _state(error="no_device" if exc.status == 404 else "premium",
+                          error_detail=exc.message)
+        raise
+    _set_started(cursor, rnd["track_id"], time.time())
     return _state()
 
 
-def _after_move(game: dict) -> dict:
-    if g.is_done(game):
+class GameStart(BaseModel):
+    mode: Literal["one_screen", "own_phones"] = "one_screen"
+
+
+class HostPlayer(BaseModel):
+    player_id: str
+
+
+class HostGuess(BaseModel):
+    round: int
+    pick: str
+
+
+class GroupPick(BaseModel):
+    pick: str
+
+
+@game_api.post("/lobby")
+def game_lobby():
+    """Own phones: the waiting step. Makes (or keeps) the guest link and
+    plays nothing; Play is `start` with mode own_phones."""
+    with GAME_LOCK:
+        game = store.game()
+        _players_with_songs(game)
+        game.update({"mode": "own_phones", "lobby": True, "rounds": [], "cursor": 0,
+                     "revealed": False, "started_at": None})
+        _ensure_guest(game)
         store.save_game(game)
+    return _state()
+
+
+@game_api.post("/start")
+def game_start(body: GameStart | None = None):
+    # No body (the old page) is one screen.
+    _require_auth()
+    mode = body.mode if body else "one_screen"
+    with GAME_LOCK:
+        game = store.game()
+        _new_rounds(game)
+        game["mode"] = mode
+        if mode == "one_screen":
+            guests.end_guest(game)
+        else:
+            _ensure_guest(game)
+        store.save_game(game)
+    _pick_device()
+    return _play_current()
+
+
+@game_api.post("/link")
+def game_link():
+    """A new guest link when the old one has ended (a live one is kept)."""
+    with GAME_LOCK:
+        game = store.game()
+        if game.get("mode") != "own_phones":
+            raise HTTPException(409, "the guest link is only for Own phones")
+        _ensure_guest(game)
+        store.save_game(game)
+    return _state()
+
+
+@game_api.post("/me")
+def game_me(body: HostPlayer):
+    """Which player the host is, so his phone can guess too."""
+    with GAME_LOCK:
+        game = store.game()
+        if body.player_id not in game["players"]:
+            raise HTTPException(404, "no such player")
+        if body.player_id in ((game.get("guest") or {}).get("devices") or {}).values():
+            raise HTTPException(409, "a phone already has that name — free it first")
+        game["host_player"] = body.player_id
+        store.save_game(game)
+    return _state()
+
+
+@game_api.post("/guess")
+def game_guess(body: HostGuess):
+    with GAME_LOCK:
+        game = store.game()
+        if not game.get("host_player"):
+            raise HTTPException(409, "pick who you are first")
+        try:
+            g.record_guess(game, game["host_player"], body.round, body.pick)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        store.save_game(game)
+    return _state()
+
+
+@game_api.post("/pick")
+def game_pick(body: GroupPick):
+    """One screen: the name the room agreed on. The tap is the reveal."""
+    with GAME_LOCK:
+        game = _started_game()
+        if game.get("mode") == "own_phones":
+            raise HTTPException(409, "in Own phones everyone guesses on their own phone")
+        try:
+            g.set_group_pick(game, body.pick)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        store.save_game(game)
+    return _state()
+
+
+@game_api.delete("/devices/{player_id}")
+def game_free_device(player_id: str):
+    """Free a name held by a phone, so its owner can join from another one."""
+    with GAME_LOCK:
+        game = store.game()
+        _free_name(game, player_id)
+        store.save_game(game)
+    return _state()
+
+
+@game_api.post("/reveal")
+def game_reveal():
+    with GAME_LOCK:
+        game = _started_game()
+        store.save_game(g.reveal(game))
+    return _state()
+
+
+def _move(step) -> dict:
+    _require_auth()
+    with GAME_LOCK:
+        game = _started_game()
+        if g.is_done(game):
+            raise HTTPException(409, "the game is over")
+        step(game)
+        store.save_game(game)
+        done = g.is_done(game)
+    if done:
         # The game is over either way the pause goes; a failed pause (no
         # active device, a cooldown, a network blip) must not turn the whole
         # response into an error and strand the client on the last reveal.
@@ -384,62 +609,59 @@ def _after_move(game: dict) -> dict:
         except (SpotifyError, Cooldown) as exc:
             log.info("pause after last round failed (harmless, game is over): %s", exc)
         return _state(done=True)
-    return _play_current(game)
+    return _play_current()
 
 
-@app.post("/api/game/next")
+@game_api.post("/next")
 def game_next():
-    _require_auth()
-    game = _started_game()
-    if g.is_done(game):
-        raise HTTPException(409, "the game is over")
-    return _after_move(g.advance(game))
+    return _move(g.advance)
 
 
-@app.post("/api/game/skip")
+@game_api.post("/skip")
 def game_skip():
-    _require_auth()
-    game = _started_game()
-    if g.is_done(game):
-        raise HTTPException(409, "the game is over")
-    return _after_move(g.skip(game))
+    return _move(g.skip)
 
 
-@app.post("/api/game/retry")
+@game_api.post("/retry")
 def game_retry():
     _require_auth()
-    game = _started_game()
-    _pick_device(game)
-    store.save_game(game)
-    return _play_current(game)
+    with GAME_LOCK:
+        _started_game()
+    _pick_device()
+    return _play_current()
 
 
-@app.post("/api/game/pause")
+@game_api.post("/pause")
 def game_pause():
     _require_auth()
     sp.pause()
     return _state()
 
 
-@app.post("/api/game/again")
+@game_api.post("/again")
 def game_again():
+    """Same players, new order, scores reset; mode, guest link and the
+    host's own player are kept."""
     _require_auth()
-    game = store.game()
-    players = {uid: p for uid, p in game["players"].items() if p["tracks"]}
-    if len(players) < 2:
-        raise HTTPException(409, "at least two players with songs are needed")
-    game["rounds"] = g.build_rounds(players, _rng)
-    game.update({"cursor": 0, "revealed": False, "started_at": None})
-    if not game.get("device_id"):
-        _pick_device(game)
-    store.save_game(game)
-    return _play_current(game)
+    with GAME_LOCK:
+        game = store.game()
+        _new_rounds(game)
+        need_device = not game.get("device_id")
+        store.save_game(game)
+    if need_device:
+        _pick_device()
+    return _play_current()
 
 
-@app.post("/api/game/new")
+@game_api.post("/new")
 def game_new():
-    store.clear_game()
+    # Clearing the game ends the guest link with it.
+    with GAME_LOCK:
+        store.clear_game()
     return _state()
+
+
+app.include_router(game_api)
 
 
 @app.get("/api/player/now")

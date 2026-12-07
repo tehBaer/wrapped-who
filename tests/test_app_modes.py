@@ -1,0 +1,302 @@
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+
+import wrapped_who.app as appmod
+from tests.fakes import FakeSpotify
+from tests.test_game import item
+from wrapped_who import game as gm
+from wrapped_who.store import GAME_LOCK
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    from wrapped_who.store import Store
+    monkeypatch.setattr(appmod, "store", Store(str(tmp_path / "data")))
+    fake = FakeSpotify(items=[item("t1", "host"), item("t2", "u1"), item("t2", "u2")],
+                       names={"u1": "Anna", "u2": "Ben"})
+    monkeypatch.setattr(appmod, "sp", fake)
+    appmod.store.save_tokens({"refresh_token": "r", "user_id": "host", "display_name": "Bjørn"})
+    c = TestClient(appmod.app)
+    c.post("/api/playlist", json={})
+    c.post("/api/playlist/read")
+    fake.calls.clear()
+    return c, fake
+
+
+def plays(fake):
+    return [c for c in fake.calls if c[0] == "play"]
+
+
+def _phone(player_id, cookie="c1"):
+    g = appmod.store.game()
+    g["guest"]["devices"][cookie] = player_id
+    appmod.store.save_game(g)
+
+
+# ---- the brief's tests ------------------------------------------------------
+
+
+def test_lobby_makes_link_and_does_not_play(client):
+    c, fake = client
+    s = c.post("/api/game/lobby").json()
+    assert s["game"]["lobby"] is True and s["game"]["mode"] == "own_phones"
+    assert s["guest_link"].startswith("https://mbp.tail916fc5.ts.net:8443/guess/")
+    assert s["guest_link"].endswith("/") and plays(fake) == []
+
+
+def test_start_own_phones_keeps_key_one_screen_ends_it(client):
+    c, fake = client
+    link = c.post("/api/game/lobby").json()["guest_link"]
+    s = c.post("/api/game/start", json={"mode": "own_phones"}).json()
+    assert s["guest_link"] == link and s["game"]["lobby"] is False and len(plays(fake)) == 1
+    s = c.post("/api/game/start", json={"mode": "one_screen"}).json()
+    assert s["guest_link"] is None and s["game"]["guest"] is None
+
+
+def test_state_never_shows_cookie_values(client):
+    c, _ = client
+    c.post("/api/game/lobby")
+    g = appmod.store.game(); g["guest"]["devices"] = {"secretcookie": "u1"}; appmod.store.save_game(g)
+    body = c.get("/api/state").text
+    assert "secretcookie" not in body and '"u1"' in body
+
+
+def test_host_guess_and_group_pick(client):
+    c, _ = client
+    c.post("/api/game/lobby"); c.post("/api/game/me", json={"player_id": "host"})
+    c.post("/api/game/start", json={"mode": "own_phones"})
+    s = c.post("/api/game/guess", json={"round": 1, "pick": "u1"}).json()
+    assert s["guessed"] == {"guessed": 1, "of": 1}
+    assert c.post("/api/game/guess", json={"round": 2, "pick": "u1"}).status_code == 409
+    c.post("/api/game/start", json={"mode": "one_screen"})
+    s = c.post("/api/game/pick", json={"pick": "u1"}).json()
+    assert s["game"]["revealed"] is True and s["group_score"]["played"] == 1
+
+
+def test_link_ends_after_3h_idle_and_can_be_renewed(client, monkeypatch):
+    c, _ = client
+    t = [1000.0]; monkeypatch.setattr(appmod, "_now", lambda: t[0])
+    old = c.post("/api/game/lobby").json()["guest_link"]
+    t[0] += 3 * 3600
+    s = c.get("/api/state").json()
+    assert s["guest_link"] is None and s["guest_link_ended"] is True
+    assert c.post("/api/game/link").json()["guest_link"] not in (None, old)
+
+
+def test_polling_state_does_not_keep_link_alive(client, monkeypatch):
+    c, _ = client
+    t = [1000.0]; monkeypatch.setattr(appmod, "_now", lambda: t[0])
+    c.post("/api/game/lobby")
+    for _ in range(4):
+        t[0] += 3600; c.get("/api/state")
+    assert c.get("/api/state").json()["guest_link"] is None
+
+
+def test_new_game_ends_link(client):
+    c, _ = client
+    c.post("/api/game/lobby")
+    assert c.post("/api/game/new").json()["guest_link"] is None
+
+
+# ---- further behaviour from the brief's interface list ------------------------
+
+
+def test_lobby_needs_two_players_with_songs(client):
+    c, fake = client
+    c.delete("/api/players/u2"); c.delete("/api/players/u1")
+    assert c.post("/api/game/lobby").status_code == 409
+    assert appmod.store.game()["guest"] is None and fake.calls == []
+
+
+def test_start_without_body_is_one_screen(client):
+    c, _ = client
+    s = c.post("/api/game/start").json()
+    assert s["game"]["mode"] == "one_screen" and s["guest_link"] is None
+    assert s["guest_link_ended"] is False and s["scores"] and s["group_score"] == {"right": 0, "played": 0}
+
+
+def test_post_touches_live_guest_but_does_not_revive_an_ended_one(client, monkeypatch):
+    c, _ = client
+    t = [1000.0]; monkeypatch.setattr(appmod, "_now", lambda: t[0])
+    c.post("/api/game/lobby")
+    c.post("/api/game/start", json={"mode": "own_phones"})
+    t[0] += 2 * 3600
+    c.post("/api/game/reveal")                      # host activity keeps the link alive
+    t[0] += 2 * 3600
+    assert c.get("/api/state").json()["guest_link"] is not None
+    t[0] += 3 * 3600
+    s = c.post("/api/game/reveal").json()            # too late: the link stays ended
+    assert s["guest_link"] is None and s["guest_link_ended"] is True
+
+
+def test_link_is_409_in_one_screen_and_keeps_a_live_key(client):
+    c, _ = client
+    c.post("/api/game/start", json={"mode": "one_screen"})
+    assert c.post("/api/game/link").status_code == 409
+    link = c.post("/api/game/lobby").json()["guest_link"]
+    assert c.post("/api/game/link").json()["guest_link"] == link
+
+
+def test_renewed_link_drops_old_phones(client, monkeypatch):
+    c, _ = client
+    t = [1000.0]; monkeypatch.setattr(appmod, "_now", lambda: t[0])
+    c.post("/api/game/lobby"); _phone("u1")
+    t[0] += 3 * 3600
+    assert c.post("/api/game/link").json()["game"]["guest"]["devices"] == []
+
+
+def test_lobby_again_keeps_live_key_and_clears_rounds(client):
+    c, fake = client
+    link = c.post("/api/game/lobby").json()["guest_link"]
+    c.post("/api/game/start", json={"mode": "own_phones"})
+    s = c.post("/api/game/lobby").json()
+    assert s["guest_link"] == link and s["game"]["rounds"] == [] and s["game"]["lobby"] is True
+    assert s["guessed"] is None
+
+
+def test_me_refuses_a_name_held_by_a_phone(client):
+    c, _ = client
+    c.post("/api/game/lobby"); _phone("u1")
+    assert c.post("/api/game/me", json={"player_id": "u1"}).status_code == 409
+    assert c.post("/api/game/me", json={"player_id": "nobody"}).status_code == 404
+    assert c.post("/api/game/me", json={"player_id": "u2"}).json()["game"]["host_player"] == "u2"
+
+
+def test_guess_needs_host_player_and_reports_rule_text(client):
+    c, _ = client
+    c.post("/api/game/lobby")
+    c.post("/api/game/start", json={"mode": "own_phones"})
+    r = c.post("/api/game/guess", json={"round": 1, "pick": "u1"})
+    assert r.status_code == 409
+    c.post("/api/game/me", json={"player_id": "host"})
+    r = c.post("/api/game/guess", json={"round": 1, "pick": "host"})
+    assert r.status_code == 409 and r.json()["detail"] == "cannot pick yourself"
+
+
+def test_pick_is_one_screen_only(client):
+    c, _ = client
+    c.post("/api/game/lobby")
+    c.post("/api/game/start", json={"mode": "own_phones"})
+    assert c.post("/api/game/pick", json={"pick": "u1"}).status_code == 409
+    c.post("/api/game/start", json={"mode": "one_screen"})
+    c.post("/api/game/reveal")
+    r = c.post("/api/game/pick", json={"pick": "u1"})
+    assert r.status_code == 409 and r.json()["detail"] == "round already revealed"
+
+
+def test_guessed_count_only_while_a_round_runs(client):
+    c, _ = client
+    assert c.post("/api/game/lobby").json()["guessed"] is None
+    c.post("/api/game/me", json={"player_id": "host"}); _phone("u1")
+    s = c.post("/api/game/start", json={"mode": "own_phones"}).json()
+    assert s["guessed"] == {"guessed": 0, "of": 2}
+    c.post("/api/game/next")
+    assert c.post("/api/game/next").json()["guessed"] is None      # done
+
+
+def test_free_a_name(client):
+    c, _ = client
+    c.post("/api/game/lobby"); _phone("u1", "c1"); _phone("u2", "c2")
+    s = c.delete("/api/game/devices/u1").json()
+    assert s["game"]["guest"]["devices"] == ["u2"]
+    assert appmod.store.game()["guest"]["devices"] == {"c2": "u2"}
+
+
+def test_delete_player_drops_phone_and_host_player(client):
+    c, _ = client
+    c.post("/api/game/lobby"); _phone("u1")
+    c.post("/api/game/me", json={"player_id": "u2"})
+    c.delete("/api/players/u1"); c.delete("/api/players/u2")
+    g = appmod.store.game()
+    assert g["guest"]["devices"] == {} and g["host_player"] is None
+
+
+def test_again_keeps_mode_guest_and_host_player_with_fresh_guesses(client):
+    c, _ = client
+    link = c.post("/api/game/lobby").json()["guest_link"]
+    c.post("/api/game/me", json={"player_id": "host"}); _phone("u1")
+    c.post("/api/game/start", json={"mode": "own_phones"})
+    c.post("/api/game/guess", json={"round": 1, "pick": "u1"})
+    s = c.post("/api/game/again").json()
+    assert s["guest_link"] == link and s["game"]["mode"] == "own_phones"
+    assert s["game"]["host_player"] == "host" and s["game"]["guest"]["devices"] == ["u1"]
+    assert all(r["guesses"] == {} and r["group_pick"] is None for r in s["game"]["rounds"])
+
+
+def test_scores_in_state(client):
+    c, _ = client
+    c.post("/api/game/lobby"); c.post("/api/game/me", json={"player_id": "u1"})
+    c.post("/api/game/start", json={"mode": "own_phones"})
+    rnd = appmod.store.game()["rounds"][0]
+    pick = "host" if "host" in rnd["owners"] else "u2"
+    c.post("/api/game/guess", json={"round": 1, "pick": pick})
+    s = c.post("/api/game/reveal").json()
+    u1 = next(x for x in s["scores"] if x["id"] == "u1")
+    # u1 owns t2; on that round their guess is "own" and never scores.
+    assert u1["points"] == (1 if pick == "host" else 0)
+
+
+# ---- R4: no Spotify call while the game lock is held ---------------------------
+
+
+def _lock_free_elsewhere() -> bool:
+    """True when another thread can take GAME_LOCK now (an RLock is re-entrant
+    for its holder, so the check must come from a different thread)."""
+    got = []
+
+    def probe():
+        ok = GAME_LOCK.acquire(timeout=1)
+        got.append(ok)
+        if ok:
+            GAME_LOCK.release()
+    t = threading.Thread(target=probe); t.start(); t.join()
+    return got[0]
+
+
+def test_spotify_calls_run_outside_the_lock_and_a_concurrent_guess_survives(client):
+    c, fake = client
+    held = []
+    for name in ("play", "pause", "devices", "playlist_items", "user_display_name"):
+        real = getattr(fake, name)
+
+        def wrapped(*a, _real=real, _name=name, **kw):
+            if not _lock_free_elsewhere():
+                held.append(_name)
+            return _real(*a, **kw)
+        setattr(fake, name, wrapped)
+
+    fake.names["u9"] = "New"
+    fake.items.append(item("t9", "u9"))
+    c.post("/api/playlist/read")
+    c.post("/api/game/lobby"); _phone("u1")
+    c.post("/api/game/start", json={"mode": "own_phones"})
+    c.post("/api/game/retry")
+
+    # A guest guesses on the new round while the host's Next is inside sp.play().
+    real_play = fake.play
+
+    def play_with_guest_guess(uri, device_id=None):
+        def guest():
+            with GAME_LOCK:
+                game = appmod.store.game()
+                gm.record_guess(game, "u1", game["cursor"] + 1, "u9")
+                appmod.store.save_game(game)
+        t = threading.Thread(target=guest); t.start(); t.join(timeout=2)
+        assert not t.is_alive(), "guest write blocked: the route held GAME_LOCK during play()"
+        return real_play(uri, device_id)
+    fake.play = play_with_guest_guess
+
+    s = c.post("/api/game/next").json()
+    assert s["game"]["started_at"] is not None
+    assert s["game"]["rounds"][1]["guesses"] == {"u1": "u9"}
+    assert appmod.store.game()["rounds"][1]["guesses"] == {"u1": "u9"}
+
+    fake.play = real_play
+    c.post("/api/game/again")
+    while not c.post("/api/game/skip").json().get("done"):
+        pass
+    assert held == []
+    names = {x[0] for x in fake.calls}
+    assert {"play", "pause", "devices", "playlist_items", "user_display_name"} <= names
