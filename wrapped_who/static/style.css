@@ -24,7 +24,8 @@ button:disabled { opacity: .45; }
 .row { display: flex; gap: .75rem; align-items: center; }
 .row > * { flex: 1; }
 .roster { display: flex; flex-direction: column; gap: .5rem; }
-.player { display: grid; grid-template-columns: 1fr auto auto; gap: .5rem; align-items: center; }
+.player { display: flex; gap: .5rem; align-items: center; }
+.player > :first-child { flex: 1; min-width: 0; }
 .player input { padding: .55rem .7rem; }
 .link { word-break: break-all; font-size: .9rem; color: var(--accent); }
 a { color: var(--accent); }
@@ -53,3 +54,8 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; padding: .6rem 1rem; tex
   color: var(--muted); font-size: .8rem; background: linear-gradient(transparent, var(--bg) 40%); }
 .scores, .results { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: .35rem; }
 .scores li, .results li { display: flex; justify-content: space-between; gap: 1rem; }
+/* Lobby QR: the SVG brings its own white quiet zone, so it scans on the dark page. */
+.qr { width: 100%; max-width: 264px; height: auto; border-radius: 8px; image-rendering: pixelated; }
+.names { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; width: 100%; }
+button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
+.verdict { font-size: 2.4rem; font-weight: 700; color: var(--accent); }

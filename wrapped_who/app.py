@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import html
+import io
 import logging
 import os
 import random
@@ -19,9 +20,10 @@ import socket
 import time
 from typing import Literal
 
+import segno
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -83,6 +85,19 @@ def _host_view(game: dict) -> dict:
     return view
 
 
+def _results(game: dict) -> list[dict] | None:
+    """Per player for the round on screen, only once it is revealed:
+    "own" (their song), "right", "wrong" or "none". Sorted by name."""
+    if not game["revealed"] or game["lobby"] or g.is_done(game):
+        return None
+    rnd = g.current_round(game)
+    if rnd is None:
+        return None
+    return sorted(({"id": pid, "name": game["players"][pid]["name"], "result": res}
+                   for pid, res in g.round_results(game, rnd).items()),
+                  key=lambda r: r["name"].casefold())
+
+
 def _state(**extra) -> dict:
     tokens = store.tokens()
     game = store.game()
@@ -101,6 +116,7 @@ def _state(**extra) -> dict:
         "guessed": g.guessed_count(game) if running else None,
         "scores": g.scores(game),
         "group_score": g.group_score(game),
+        "results": _results(game),
         **extra,
     }
 
@@ -129,6 +145,21 @@ def _require_auth() -> None:
 @app.get("/api/state")
 def state():
     return _state()
+
+
+@app.get("/api/guest/qr.svg")
+def guest_qr():
+    """The live guest link as a QR code, for the lobby. 404 when no link is
+    live. Host socket only: the guest app has no such route."""
+    link = guests.guest_link(GUEST_ORIGIN, store.game(), _now())
+    if not link:
+        raise HTTPException(404, "no live guest link")
+    # Not svg_inline(): that drops xmlns, and an <img> won't draw an SVG
+    # without it. White light modules, so it reads on the dark page.
+    buf = io.BytesIO()
+    segno.make(link).save(buf, kind="svg", scale=6, xmldecl=False, light="#fff")
+    return Response(buf.getvalue(), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-store"})
 
 
 # ---- auth -----------------------------------------------------------------

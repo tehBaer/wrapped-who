@@ -346,3 +346,40 @@ def test_spotify_calls_run_outside_the_lock_and_a_concurrent_guess_survives(clie
     assert held == []
     names = {x[0] for x in fake.calls}
     assert {"play", "pause", "devices", "playlist_items", "user_display_name"} <= names
+
+
+# ---- task 6: QR and per-player results ---------------------------------------
+
+
+def test_qr_only_with_live_link(client):
+    c, fake = client
+    assert c.get("/api/guest/qr.svg").status_code == 404
+    c.post("/api/game/lobby")
+    r = c.get("/api/guest/qr.svg")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml")
+    # An <img> only draws an SVG that names its namespace.
+    assert 'xmlns="http://www.w3.org/2000/svg"' in r.text
+    assert r.headers.get("cache-control") == "no-store"
+    c.post("/api/game/new")
+    assert c.get("/api/guest/qr.svg").status_code == 404
+    assert fake.calls == []   # the QR never reaches Spotify
+
+
+def test_results_only_for_the_revealed_round(client):
+    c, _ = client
+    c.post("/api/game/lobby"); c.post("/api/game/me", json={"player_id": "host"})
+    s = c.post("/api/game/start", json={"mode": "own_phones"}).json()
+    assert s["results"] is None
+    owners = s["game"]["rounds"][0]["owners"]
+    pick = owners[0] if "host" not in owners else "u1"
+    c.post("/api/game/guess", json={"round": 1, "pick": pick})
+    assert c.get("/api/state").json()["results"] is None   # nothing before Reveal
+    s = c.post("/api/game/reveal").json()
+    res = {r["id"]: r["result"] for r in s["results"]}
+    for pid in owners:
+        assert res[pid] == "own"
+    if "host" not in owners:
+        assert res["host"] == "right"
+    names = [r["name"] for r in s["results"]]
+    assert names == sorted(names, key=str.casefold)
+    assert c.post("/api/game/next").json()["results"] is None

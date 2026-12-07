@@ -1,11 +1,16 @@
 // Guess Who? page. One state object from the server, one pure render.
-// The only timer is the visible stopwatch; nothing polls.
+// Never poll Spotify. The page may poll the app's own /api/state: every 2 s,
+// only in the lobby and during own-phones rounds, and only while visible.
 "use strict";
 
 let state = null;
 let busy = false;
 let toast = "";
 let tick = 0;
+let seq = 0;          // bumped by every action; a poll started before it is stale
+let inflight = false; // one poll fetch at a time
+let polling = 0;
+let lastHtml = null;  // what #app shows; an identical render is skipped
 
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -19,6 +24,7 @@ function fmtClock(seconds) {
 function screenFor(st) {
   if (!st.auth) return "login";
   const g = st.game;
+  if (g.lobby) return "lobby";
   if (!g.rounds || g.rounds.length === 0) return "setup";
   if (g.cursor >= g.rounds.length) return "done";
   return g.revealed ? "reveal" : "round";
@@ -35,6 +41,32 @@ function trackFor(g, rnd) {
 }
 
 function songs(n) { return `${n} song${n === 1 ? "" : "s"}`; }
+
+function ownPhones(g) { return g.mode === "own_phones"; }
+
+// Player ids held by a guest phone (the host view lists ids, never cookies).
+function heldIds(g) { return (g.guest && g.guest.devices) || []; }
+
+function byName(g, ids) {
+  return ids.map((id) => ({ id, name: g.players[id].name }))
+    .sort((a, b) => a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0);
+}
+
+function ownerList(g, rnd) {
+  return rnd.owners.map((u) => g.players[u] ? g.players[u].name : u);
+}
+
+function scoreList(scores) {
+  return `<ol class="scores">${(scores || []).map((s) =>
+    `<li>${esc(s.name)} <span class="muted">${esc(s.points)}</span></li>`).join("")}</ol>`;
+}
+
+function rightOf(gs) { return `${gs.right} of ${gs.played} right`; }
+
+function endedCard(isBusy) {
+  return `<div class="card"><p class="error">The guest link has ended.</p>
+    <button class="primary" data-action="link" ${isBusy ? "disabled" : ""}>New link</button></div>`;
+}
 
 // A Client ID is 32 letters and numbers; the server enforces the same shape.
 const CID_RE = /^[A-Za-z0-9]{32}$/;
@@ -88,11 +120,14 @@ function setupHtml(st, isBusy) {
       <p class="muted">${esc(when)}${st.read ? ` · ${st.read.skipped} skipped` : ""}</p></div>`;
   }
   const ids = Object.keys(g.players);
+  const held = heldIds(g);
   const rows = ids.map((uid) => {
     const p = g.players[uid];
+    const phone = held.includes(uid);
     return `<div class="player">
       <input type="text" value="${esc(p.name)}" data-rename="${esc(uid)}" aria-label="Player name">
-      <span class="muted">${songs(p.tracks.length)}</span>
+      <span class="muted">${songs(p.tracks.length)}${phone ? " · on a phone" : ""}</span>
+      ${phone ? `<button class="small" data-action="free" data-id="${esc(uid)}" ${isBusy ? "disabled" : ""}>Free</button>` : ""}
       <button class="small" data-action="remove" data-uid="${esc(uid)}" aria-label="Remove">Remove</button>
     </div>`;
   }).join("");
@@ -108,8 +143,41 @@ function setupHtml(st, isBusy) {
     <button class="primary" data-action="add" ${isBusy ? "disabled" : ""}>Add their songs</button>
     <p class="muted">Links are exact. Titles are searched, about a call each — a minute per friend.</p>${summary}</div>`;
   const ready = ids.filter((u) => g.players[u].tracks.length).length >= 2 && !isBusy;
-  const start = `<button class="primary huge" data-action="start" ${ready ? "" : "disabled"}>Start game</button>`;
+  // Two ways to play: one screen starts now; own phones opens the lobby first.
+  const start = `<div class="card"><h2>Start game</h2>
+    <button class="primary huge" data-action="start" data-mode="one_screen" ${ready ? "" : "disabled"}>One screen</button>
+    <p class="muted">Everyone looks at this phone; you tap the name the room agrees on.</p>
+    <button class="primary huge" data-action="lobby" ${ready ? "" : "disabled"}>Own phones</button>
+    <p class="muted">Everyone guesses on their own phone through a link; points per person.</p></div>`;
   return playlist + roster + add + start;
+}
+
+function lobbyHtml(st, isBusy) {
+  const g = st.game;
+  const dis = isBusy ? "disabled" : "";
+  const join = st.guest_link
+    ? `<div class="card round"><h2>Join on your phones</h2>
+        <img class="qr" src="/api/guest/qr.svg" alt="QR code for the guest link">
+        <p class="link">${esc(st.guest_link)}</p>
+        <button data-action="copy-guest" ${dis}>Copy / Share link</button></div>`
+    : st.guest_link_ended ? endedCard(isBusy) : "";
+  const held = heldIds(g);
+  const rows = byName(g, Object.keys(g.players)).map((c) => {
+    const p = g.players[c.id];
+    const phone = held.includes(c.id);
+    const status = phone ? "on a phone" : c.id === g.host_player ? "you" : p.joined ? "joined" : "not here yet";
+    return `<div class="player"><span>${esc(c.name)}</span><span class="muted">${status}</span>
+      ${phone ? `<button class="small" data-action="free" data-id="${esc(c.id)}" ${dis}>Free</button>` : ""}
+      ${p.joined ? `<button class="small" data-action="remove" data-uid="${esc(c.id)}" ${dis}>Remove</button>` : ""}</div>`;
+  }).join("");
+  const people = `<div class="card"><h2>Players</h2><div class="roster">${rows}</div></div>`;
+  const mine = byName(g, Object.keys(g.players).filter((id) => !held.includes(id))).map((c) =>
+    `<button data-action="me" data-id="${esc(c.id)}" aria-pressed="${c.id === g.host_player ? "true" : "false"}" ${dis}>${esc(c.name)}</button>`).join("");
+  const me = `<div class="card"><h2>I am:</h2>${mine}
+    <p class="muted">Pick yourself to guess from this phone too.</p></div>`;
+  return `${join}${people}${me}
+    <button class="primary huge" data-action="start" data-mode="own_phones" ${dis}>Play</button>
+    <button data-action="start" data-mode="one_screen" ${dis}>One screen instead</button>`;
 }
 
 function fmtAgo(ts) {
@@ -141,13 +209,32 @@ function roundHtml(st, isBusy) {
     }
   }
   const elapsed = g.started_at ? Date.now() / 1000 - g.started_at : 0;
-  return `${trouble}<div class="card round">
-    <div class="counter">Round ${n} of ${g.rounds.length}</div>
+  const dis = isBusy ? "disabled" : "";
+  const rnd = g.rounds[g.cursor];
+  // Nothing below may depend on who owns this song (owner parity): the count
+  // includes owners' decoys, and the buttons are the same every round.
+  let names = "", count = "", reveal = "";
+  if (ownPhones(g)) {
+    if (st.guessed) count = `<div class="counter">${st.guessed.guessed} of ${st.guessed.of} have guessed</div>`;
+    if (g.host_player && g.players[g.host_player]) {
+      const mine = (rnd.guesses || {})[g.host_player];
+      names = `<div class="names">${byName(g, Object.keys(g.players).filter((id) => id !== g.host_player)).map((c) =>
+        `<button data-action="guess" data-round="${n}" data-pick="${esc(c.id)}" aria-pressed="${c.id === mine ? "true" : "false"}" ${dis}>${esc(c.name)}</button>`).join("")}</div>`;
+    }
+    reveal = `<button class="primary huge" data-action="reveal" ${dis}>Reveal</button>`;
+  } else {
+    // One screen: the room agrees, the host taps; the tap is the reveal.
+    names = `<div class="names">${byName(g, Object.keys(g.players)).map((c) =>
+      `<button data-action="pick" data-pick="${esc(c.id)}" ${dis}>${esc(c.name)}</button>`).join("")}</div>`;
+  }
+  const ended = ownPhones(g) && st.guest_link_ended ? endedCard(isBusy) : "";
+  return `${trouble}${ended}<div class="card round">
+    <div class="counter">Round ${n} of ${g.rounds.length}</div>${count}
     <svg class="qmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M9 9a3 3 0 1 1 4.5 2.6c-.9.5-1.5 1.2-1.5 2.4"/><circle cx="12" cy="17.5" r=".6" fill="currentColor"/><circle cx="12" cy="12" r="10.5"/>
     </svg>
     <div id="timer">${fmtClock(elapsed)}</div>
-    <button class="primary huge" data-action="reveal" ${isBusy ? "disabled" : ""}>Reveal</button>
+    ${names}${reveal}
     <div class="row"><button class="small" data-action="skip" ${isBusy ? "disabled" : ""}>Skip</button>
     <button class="small" data-action="pause" ${isBusy ? "disabled" : ""}>Pause</button></div>
   </div>`;
@@ -157,17 +244,33 @@ function revealHtml(st, isBusy) {
   const g = st.game;
   const rnd = g.rounds[g.cursor];
   const t = trackFor(g, rnd);
-  const owners = rnd.owners.map((u) => g.players[u] ? g.players[u].name : u);
+  const owners = ownerList(g, rnd);
   const cover = t.cover ? `<img class="cover" src="${esc(t.cover)}" alt="">` : `<div class="cover"></div>`;
-  return `<div class="card round">
+  const who = `${owners.map((o) => `<div class="owner-name">${esc(o)}</div>`).join("")}`;
+  let verdict, after = "";
+  if (ownPhones(g)) {
+    verdict = `<div><div class="owner-label">${owners.length > 1 ? "Their song" : "Whose song"}</div>${who}</div>`;
+    const results = (st.results || []).map((r) =>
+      `<li>${esc(r.name)} <span class="muted">${esc(RESULT[r.result] || "")}</span></li>`).join("");
+    after = `<ul class="results">${results}</ul>${scoreList((st.scores || []).slice(0, 5))}`;
+  } else {
+    const right = rnd.group_pick != null && rnd.owners.includes(rnd.group_pick);
+    verdict = right
+      ? `<div><div class="verdict">Right!</div>${who}</div>`
+      : `<div><div class="owner-label">It was</div>${who}</div>`;
+    if (g.mode === "one_screen" && st.group_score) after = `<div class="muted">${rightOf(st.group_score)}</div>`;
+  }
+  const ended = ownPhones(g) && st.guest_link_ended ? endedCard(isBusy) : "";
+  return `${ended}<div class="card round">
     <div class="counter">Round ${g.cursor + 1} of ${g.rounds.length}</div>
     ${cover}
     <div><div class="title">${esc(t.title)}</div><div class="muted">${esc(t.artists.join(", "))}</div></div>
-    <div><div class="owner-label">${owners.length > 1 ? "Their song" : "Whose song"}</div>
-    ${owners.map((o) => `<div class="owner-name">${esc(o)}</div>`).join("")}</div>
+    ${verdict}${after}
     <button class="primary huge" data-action="next" ${isBusy ? "disabled" : ""}>${g.cursor + 1 >= g.rounds.length ? "Finish" : "Next"}</button>
   </div>`;
 }
+
+const RESULT = { right: "right", wrong: "wrong", own: "their song", none: "no guess" };
 
 function doneHtml(st, isBusy) {
   const g = st.game;
@@ -181,14 +284,17 @@ function doneHtml(st, isBusy) {
   const line = (t) => `<li>${esc(t.title)} <span class="muted">${esc(t.artists.join(", "))}</span></li>`;
   const groups = Object.keys(byOwner).map((u) => `<div class="group"><h3>${esc(g.players[u] ? g.players[u].name : u)}</h3><ul>${byOwner[u].map(line).join("")}</ul></div>`).join("");
   const skippedHtml = skipped.length ? `<div class="group"><h3 class="muted">not played</h3><ul>${skipped.map(line).join("")}</ul></div>` : "";
-  return `<div class="card"><h2>That was everyone</h2>${groups}${skippedHtml}</div>
+  const score = ownPhones(g)
+    ? `<div class="card"><h2>Scores</h2>${scoreList(st.scores)}</div>`
+    : g.mode === "one_screen" && st.group_score ? `<div class="card"><h2>${rightOf(st.group_score)}</h2></div>` : "";
+  return `${score}<div class="card"><h2>That was everyone</h2>${groups}${skippedHtml}</div>
     <button class="primary huge" data-action="again" ${isBusy ? "disabled" : ""}>Play again</button>
     <button data-action="new" ${isBusy ? "disabled" : ""}>New game</button>`;
 }
 
 function screenHtml(st, isBusy) {
   const screen = screenFor(st);
-  const body = { login: loginHtml, setup: setupHtml, round: roundHtml, reveal: revealHtml, done: doneHtml }[screen](st, isBusy);
+  const body = { login: loginHtml, setup: setupHtml, lobby: lobbyHtml, round: roundHtml, reveal: revealHtml, done: doneHtml }[screen](st, isBusy);
   const banner = st.banner ? `<div class="banner">${esc(st.banner)}</div>` : "";
   const note = toast ? `<div class="error">${esc(toast)}</div>` : "";
   const footer = `<footer>calls today ${st.budget.spent} / ${st.budget.cap}</footer>`;
@@ -202,21 +308,17 @@ function setCidHint(v) {
   if (el) el.textContent = cidHint(v);
 }
 
+// The stopwatch text changes every second; it is not a change worth a re-render.
+function sameScreen(a, b) {
+  const t = (h) => h.replace(/(<div id="timer">)[^<]*/, "$1");
+  return a != null && b != null && t(a) === t(b);
+}
+
 function render() {
   if (!state) return;
-  // A half-typed Client ID must survive the re-render a focus refresh causes —
-  // screenHtml stays pure, so carrying it across is render's job, like the timer.
-  const keep = {};
-  for (const id of ["client-id", "friend-name", "friend-text"]) {
-    const el = document.getElementById(id);
-    if (el && el.value) keep[id] = el.value;
-  }
-  document.getElementById("app").innerHTML = screenHtml(state, busy);
-  for (const id of Object.keys(keep)) {
-    const el = document.getElementById(id);
-    if (el) el.value = keep[id];
-  }
-  if (keep["client-id"]) setCidHint(keep["client-id"].trim());
+  syncPolling();
+  const html = screenHtml(state, busy);
+  if (!sameScreen(html, lastHtml)) paint(html);
   clearInterval(tick);
   if (screenFor(state) === "round" && state.game.started_at) {
     tick = setInterval(() => {
@@ -226,10 +328,50 @@ function render() {
   }
 }
 
+function paint(html) {
+  // A half-typed Client ID (or friend's songs) must survive the re-render a
+  // refresh causes — screenHtml stays pure, so carrying it across is render's
+  // job, like the timer. A focused field keeps its focus and cursor too.
+  const keep = {};
+  const active = document.activeElement;
+  for (const id of ["client-id", "friend-name", "friend-text"]) {
+    const el = document.getElementById(id);
+    if (el && el.value) keep[id] = el.value;
+  }
+  const focused = active && active.id && ["client-id", "friend-name", "friend-text"].includes(active.id)
+    ? { id: active.id, from: active.selectionStart, to: active.selectionEnd } : null;
+  document.getElementById("app").innerHTML = html;
+  lastHtml = html;
+  for (const id of Object.keys(keep)) {
+    const el = document.getElementById(id);
+    if (el) el.value = keep[id];
+  }
+  if (focused) {
+    const el = document.getElementById(focused.id);
+    if (el && el.focus) el.focus();
+    if (el && el.setSelectionRange && focused.from != null) el.setSelectionRange(focused.from, focused.to);
+  }
+  if (keep["client-id"]) setCidHint(keep["client-id"].trim());
+}
+
+// Poll only where something can change without a tap on this phone: the
+// lobby (people joining) and own-phones rounds (guesses coming in).
+function shouldPoll(st) {
+  if (!st || !st.auth || !st.game) return false;
+  const screen = screenFor(st);
+  return screen === "lobby" || ((screen === "round" || screen === "reveal") && st.game.mode === "own_phones");
+}
+
+function syncPolling() {
+  const want = shouldPoll(state) && document.visibilityState === "visible";
+  if (want && !polling) polling = setInterval(refresh, 2000);
+  else if (!want && polling) { clearInterval(polling); polling = 0; }
+}
+
 async function request(method, path, body) {
   // One request in flight at a time; a second tap while busy is dropped.
   if (busy) return null;
-  busy = true; toast = ""; render();
+  busy = true; toast = ""; seq++; render();
   try {
     const r = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
     const data = await r.json().catch(() => ({}));
@@ -249,9 +391,24 @@ async function api(method, path, body) {
   return data;
 }
 
+// Re-reads the app's own state (never Spotify). Used on load, on focus and
+// by the poll. One at a time; dropped while an action runs; and its answer is
+// thrown away if an action started after it did, so a slow poll can't undo a tap.
 async function refresh() {
-  const r = await fetch("/api/state");
-  state = await r.json();
+  if (inflight || busy) return;
+  inflight = true;
+  const mine = seq;
+  let data = null;
+  try {
+    const r = await fetch("/api/state");
+    if (r.ok) data = await r.json();
+  } catch (e) {
+    /* a missed poll is retried in 2 s */
+  } finally {
+    inflight = false;
+  }
+  if (!data || mine !== seq || busy) return;
+  state = data;
   render();
 }
 
@@ -259,6 +416,15 @@ async function copyLink() {
   const url = state.game.playlist.url;
   try {
     if (navigator.share) await navigator.share({ title: state.game.playlist.name, url });
+    else if (navigator.clipboard) { await navigator.clipboard.writeText(url); toast = "Link copied"; render(); }
+  } catch (e) { /* user cancelled the share sheet */ }
+}
+
+async function copyGuest() {
+  const url = state.guest_link;
+  if (!url) return;
+  try {
+    if (navigator.share) await navigator.share({ title: "Guess Who?", url });
     else if (navigator.clipboard) { await navigator.clipboard.writeText(url); toast = "Link copied"; render(); }
   } catch (e) { /* user cancelled the share sheet */ }
 }
@@ -304,7 +470,14 @@ const actions = {
   read: () => api("POST", "/api/playlist/read"),
   copy: copyLink,
   remove: (btn) => api("DELETE", `/api/players/${encodeURIComponent(btn.dataset.uid)}`),
-  start: () => api("POST", "/api/game/start"),
+  start: (btn) => api("POST", "/api/game/start", { mode: btn.dataset.mode || "one_screen" }),
+  lobby: () => api("POST", "/api/game/lobby"),
+  link: () => api("POST", "/api/game/link"),
+  "copy-guest": copyGuest,
+  me: (btn) => api("POST", "/api/game/me", { player_id: btn.dataset.id }),
+  guess: (btn) => api("POST", "/api/game/guess", { round: Number(btn.dataset.round), pick: btn.dataset.pick }),
+  pick: (btn) => api("POST", "/api/game/pick", { pick: btn.dataset.pick }),
+  free: (btn) => api("DELETE", `/api/game/devices/${encodeURIComponent(btn.dataset.id)}`),
   reveal: () => api("POST", "/api/game/reveal"),
   next: () => api("POST", "/api/game/next"),
   skip: () => api("POST", "/api/game/skip"),
@@ -338,4 +511,8 @@ if (typeof window !== "undefined" && window.addEventListener) {
   window.addEventListener("load", refresh);
   // Coming back to the tab re-reads local state only — no Spotify call.
   window.addEventListener("focus", refresh);
+  document.addEventListener("visibilitychange", () => {
+    syncPolling();
+    if (document.visibilityState === "visible") refresh();
+  });
 }

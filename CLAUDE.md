@@ -5,8 +5,11 @@ in full. Short version: never call api.spotify.com by hand, never run a bulk
 operation on your own initiative, never clear a cooldown, and no test may
 reach the network.
 
-- This app has **no background work**. Every call is a tap on the host's
-  phone. Do not add polling, warmups or scheduled reads.
+- **Never poll Spotify.** Every Spotify call is a tap on the host's phone:
+  no warmups, scheduled reads or background Spotify work. The page may poll
+  the app's own `/api/state` (the host page every 2 s in the lobby and
+  during own-phones rounds, guest phones every 2 s while visible); neither
+  touches Spotify.
 - Guards live in `wrapped_who/spotify.py`: `DAILY_CAP` 300, `WINDOW_CAP`
   12/60s, `QUIET_AFTER_COOLDOWN` 6h. Its share is listed in
   `~/kode/spotify/spotify-ledger/README.md`; change both together.
@@ -17,5 +20,16 @@ reach the network.
   the playlist and reads `added_by`. Do not "fix" it with links to friends'
   playlists.
 - Server: `systemctl --user restart wrapped-who`, loopback `:8805`, tailnet
-  `https://mbp.tail916fc5.ts.net:10805`. Tests: `.venv/bin/pytest -q` and
-  `node tests/ui_harness.mjs`, both green before any commit.
+  `https://mbp.tail916fc5.ts.net:10805`. Tests: `.venv/bin/pytest -q`,
+  `node tests/ui_harness.mjs` and `node tests/guest_harness.mjs`, all green
+  before any commit.
+- **Port 8806 is reserved** for the guest app (`WRAPPED_WHO_GUEST_PORT`):
+  whatever listens there is on the internet. Never run a dev server on it.
+  It is served online through the Tailscale Funnel mount
+  `https://mbp.tail916fc5.ts.net:8443/guess` → `127.0.0.1:8806`; Tailscale
+  strips `/guess`, so the guest page builds its own links with that prefix.
+- The guest app (`wrapped_who/guest_app.py`) has **no host routes by
+  design** and makes no Spotify calls. Every host route answers 404 on the
+  guest port; the port a connection arrived on decides, never a header.
+  Keep it that way: nothing on 8806 may start playback, read Spotify or
+  reach the host's setup.

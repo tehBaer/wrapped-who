@@ -2,7 +2,8 @@
 
 (The repo and the service are still called `wrapped-who`.)
 
-Guess whose Spotify Wrapped song is playing. One phone, a room of friends.
+Guess whose Spotify Wrapped song is playing. A room of friends, on one
+screen or on their own phones.
 
 1. **Sign in** once with your Spotify app's Client ID (the login card shows
    the redirect URI to register).
@@ -10,15 +11,40 @@ Guess whose Spotify Wrapped song is playing. One phone, a room of friends.
    own. Copy the link to your friends; each adds their Wrapped top songs.
 3. **Read playlist** — the roster fills in, grouped by who added what.
    Rename anyone whose Spotify name is cryptic.
-4. **Start game** — a song plays on your active Spotify device. Everyone
-   shouts. **Reveal**, then **Next**.
+4. **Start game** — pick a mode:
+   - **One screen**: a song plays on your active Spotify device. Everyone
+     looks at your phone (or a TV), agrees on a name, and you tap it. The
+     tap shows the answer: "Right!" or "It was …", and a group score
+     ("14 of 20 right"). Then **Next**.
+   - **Own phones**: a lobby opens first, with a QR code and a link (Copy /
+     Share). Guests open it on their own phones, pick their name (or "I'm
+     not on the list" and type one), and wait. Tap your own name under
+     "I am:" to play from your phone too. When the room is in, tap **Play**.
+     Each round, everyone taps a guess on their own phone ("5 of 7 have
+     guessed" shows live); you **Reveal**, everyone sees who it was, who got
+     it right and the top scores, then **Next**.
+
+### Own phones: the rules
+
+- One point per right guess. A guess on your own song doesn't count, and
+  your phone looks the same as everyone's, so nobody can tell it's yours.
+- One phone per name. If someone switches phones, tap **Free** next to
+  their name in the lobby (or the roster) and they join again.
+- Late joiners can come in at any round.
+- The guest link works only while the game runs: it ends at **New game**,
+  when you switch to one screen, and after 3 hours with nobody using it.
+  The host page then says so and offers **New link**.
+- **Play again** keeps the players and resets the scores.
 
 ## Run
 
 - `systemctl --user restart wrapped-who` — bound to `127.0.0.1:8805`, reached
   over Tailscale at `https://mbp.tail916fc5.ts.net:10805`.
-- Tests: `.venv/bin/pytest -q` and `node tests/ui_harness.mjs`. Zero Spotify
-  calls in either.
+- The guest page listens on `127.0.0.1:8806` and is online through the
+  Tailscale Funnel mount `https://mbp.tail916fc5.ts.net:8443/guess`. Only
+  that small page is public; the host page stays tailnet-only.
+- Tests: `.venv/bin/pytest -q`, `node tests/ui_harness.mjs` and
+  `node tests/guest_harness.mjs`. Zero Spotify calls in any of them.
 
 ## Budget
 

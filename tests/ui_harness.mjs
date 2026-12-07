@@ -18,7 +18,7 @@ const ctx = {
 ctx.window.document = ctx.document;
 vm.createContext(ctx);
 vm.runInContext(src, ctx);
-const { screenHtml, screenFor, fmtClock, cidHint } = ctx;
+const { screenHtml, screenFor, fmtClock, cidHint, shouldPoll } = ctx;
 
 let failures = 0;
 function check(name, cond) {
@@ -34,7 +34,9 @@ const players = {
 const emptyGame = { playlist: null, players: {}, read_at: null, rounds: [], cursor: 0, revealed: false, device_id: null, started_at: null };
 const withPlaylist = { ...emptyGame, playlist: { id: "p1", name: "Party", url: "https://open.spotify.com/playlist/p1", collaborative: true } };
 const roster = { ...withPlaylist, players };
-const running = { ...roster, rounds: [{ track_id: "t2", owners: ["u1"], skipped: false }, { track_id: "t1", owners: ["host"], skipped: false }], started_at: 1 };
+const running = { ...roster, mode: "own_phones", host_player: null, lobby: false, guest: null,
+  rounds: [{ track_id: "t2", owners: ["u1"], skipped: false, guesses: {}, group_pick: null },
+           { track_id: "t1", owners: ["host"], skipped: false, guesses: {}, group_pick: null }], started_at: 1 };
 
 // L: signed out shows the login card and nothing else
 const login = screenHtml({ ...base, auth: false, game: emptyGame }, false);
@@ -94,6 +96,73 @@ const d = screenHtml({ ...base, game: done }, false);
 check("D1 done screen", screenFor({ ...base, game: done }) === "done");
 check("D2 grouped by owner, skipped listed", d.includes("Anna") && d.includes("not played") && d.includes("One"));
 check("D3 Play again and New game", d.includes('data-action="again"') && d.includes('data-action="new"'));
+
+
+// M: modes — one screen and own phones
+const link = "https://mbp.tail916fc5.ts.net:8443/guess/KEY123/";
+const m1 = screenHtml({ ...base, game: roster }, false);
+check("M1 setup shows both mode buttons",
+  /data-action="start" data-mode="one_screen"/.test(m1) && m1.includes('data-action="lobby"')
+  && m1.includes("One screen") && m1.includes("Own phones"));
+const lobbyGame = { ...roster, mode: "own_phones", lobby: true, host_player: null,
+  guest: { key: "KEY123", devices: ["u1"], last_activity: 1 } };
+const lobbySt = { ...base, game: lobbyGame, guest_link: link, guest_link_ended: false, guessed: null,
+  scores: [], group_score: { right: 0, played: 0 }, results: null };
+const m2 = screenHtml(lobbySt, false);
+check("M2 lobby: QR img, link, Play, joined names",
+  screenFor(lobbySt) === "lobby" && m2.includes('<img class="qr" src="/api/guest/qr.svg"') && m2.includes(link)
+  && /data-action="start" data-mode="own_phones"[^>]*>Play</.test(m2) && m2.includes("Anna")
+  && m2.includes('data-action="free" data-id="u1"') && m2.includes('data-action="copy-guest"')
+  && m2.includes('data-action="me"'));
+const m3 = screenHtml({ ...lobbySt, guest_link: null, guest_link_ended: true }, false);
+check("M3 ended link: notice and New link, no QR",
+  m3.includes("The guest link has ended.") && m3.includes('data-action="link"') && !m3.includes("qr.svg"));
+const ownRound = { ...base, game: { ...running, host_player: "host" }, guest_link: link, guest_link_ended: false,
+  guessed: { guessed: 2, of: 3 }, scores: [], group_score: { right: 0, played: 0 }, results: null };
+const m4 = screenHtml(ownRound, false);
+check("M4 own-phones round shows the guessed count", m4.includes("2 of 3 have guessed"));
+check("M4b host's own buttons: everyone but the host, with Reveal",
+  (m4.match(/data-action="guess"/g) || []).length === 1 && m4.includes('data-pick="u1"')
+  && !m4.includes('data-pick="host"') && m4.includes('data-action="reveal"'));
+// Owner parity: round 1 is Anna's, round 2 the host's; apart from the counter
+// and the clock, the host's screen must be byte-identical.
+const strip = (h) => h.replace(/Round \d+ of \d+/, "").replace(/data-round="\d+"/g, "");
+const m4r2 = screenHtml({ ...ownRound, game: { ...ownRound.game, cursor: 1 } }, false);
+check("M4c owner parity on the host's round screen", strip(m4) === strip(m4r2));
+const oneGame = { ...running, mode: "one_screen" };
+const m5 = screenHtml({ ...base, game: oneGame, guessed: null, group_score: { right: 0, played: 0 } }, false);
+check("M5 one-screen round: a button per player, no Reveal",
+  (m5.match(/data-action="pick"/g) || []).length === Object.keys(players).length && !m5.includes('data-action="reveal"'));
+check("M5b one-screen names sorted, every player",
+  m5.indexOf('data-pick="u1"') < m5.indexOf('data-pick="host"'));
+const oneRev = { ...oneGame, revealed: true, rounds: [{ ...oneGame.rounds[0], group_pick: "host" }, oneGame.rounds[1]] };
+const m6 = screenHtml({ ...base, game: oneRev, group_score: { right: 1, played: 2 } }, false);
+check("M6 one-screen reveal: verdict and group score", m6.includes("It was") && m6.includes("Anna") && m6.includes("1 of 2 right"));
+const m6r = screenHtml({ ...base, game: { ...oneRev, rounds: [{ ...oneGame.rounds[0], group_pick: "u1" }, oneGame.rounds[1]] },
+  group_score: { right: 2, played: 2 } }, false);
+check("M6b right pick says Right!", m6r.includes("Right!"));
+const ownRev = { ...ownRound, game: { ...ownRound.game, revealed: true },
+  results: [{ id: "u1", name: "Anna", result: "own" }, { id: "host", name: "Bjørn", result: "right" }],
+  scores: [{ id: "host", name: "Bjørn", points: 1 }, { id: "u1", name: "Anna", points: 0 }] };
+const m7 = screenHtml(ownRev, false);
+check("M7 own-phones reveal: their song, right, scores", /Anna[^<]*<span class="muted">their song/.test(m7)
+  && m7.includes(">right<") && m7.includes('class="scores"'));
+const evil = "<img src=x>";
+const evilPlayers = { ...players, u1: { ...players.u1, name: evil } };
+const m8a = screenHtml({ ...lobbySt, game: { ...lobbyGame, players: evilPlayers } }, false);
+const m8b = screenHtml({ ...ownRev, game: { ...ownRev.game, players: evilPlayers },
+  results: [{ id: "u1", name: evil, result: "own" }], scores: [{ id: "u1", name: evil, points: 0 }] }, false);
+const m8c = screenHtml({ ...base, game: { ...oneRev, players: evilPlayers }, group_score: { right: 0, played: 1 } }, false);
+check("M8 names escaped in lobby and reveal",
+  [m8a, m8b, m8c].every((h) => !h.includes(evil) && h.includes("&lt;img src=x&gt;")));
+const doneOwn = screenHtml({ ...ownRev, game: { ...ownRev.game, cursor: 2 } }, false);
+const doneOne = screenHtml({ ...base, game: { ...oneGame, cursor: 2 }, group_score: { right: 1, played: 2 } }, false);
+check("M9 done: full scores (own phones) or the group score (one screen)",
+  doneOwn.includes('class="scores"') && doneOne.includes("1 of 2 right") && !doneOne.includes('class="scores"'));
+check("P1 polls only in the lobby and own-phones rounds",
+  shouldPoll(lobbySt) && shouldPoll(ownRound) && shouldPoll(ownRev)
+  && !shouldPoll({ ...base, game: oneGame }) && !shouldPoll({ ...base, game: roster })
+  && !shouldPoll({ ...base, auth: false, game: emptyGame }) && !shouldPoll({ ...ownRev, game: { ...ownRev.game, cursor: 2 } }));
 
 // F: footer and banner
 check("F1 footer budget", r.includes("3 / 300"));
