@@ -88,13 +88,35 @@ function guestHtml(v, ui) {
 
 // ---- wiring ---------------------------------------------------------------
 
+let lastHtml = null;      // what #app currently shows; an identical render is skipped
+let loadFailed = false;   // the first load has not produced a view yet
+let inflight = false;     // one poll fetch at a time
+
+function adopt(v) {
+  // A toast belongs to the screen it was raised on.
+  if (!view || view.phase !== v.phase || view.round !== v.round) toast = "";
+  view = v;
+  loadFailed = false;
+}
+
 function render() {
-  if (!view) return;
-  const prev = document.getElementById("new-name");
-  const typed = prev && prev.value;
-  document.getElementById("app").innerHTML = guestHtml(view);
+  let html;
+  if (view) html = guestHtml(view);
+  else if (loadFailed) html = `<h1>Guess Who?</h1><div class="error">Can't reach the game — retrying…</div>`;
+  else return;
+  if (html === lastHtml) return;        // nothing changed: leave the DOM, focus and keyboard alone
+  const active = document.activeElement;
+  const typing = active && active.id === "new-name";
+  const typed = typing ? active.value : (document.getElementById("new-name") || {}).value;
+  const from = typing ? active.selectionStart : null, to = typing ? active.selectionEnd : null;
+  document.getElementById("app").innerHTML = html;
+  lastHtml = html;
   const now = document.getElementById("new-name");
   if (now && typed) now.value = typed;
+  if (now && typing) {
+    if (now.focus) now.focus();
+    if (now.setSelectionRange && from != null) now.setSelectionRange(from, to);
+  }
 }
 
 function ended() {
@@ -104,22 +126,24 @@ function ended() {
   render();
 }
 
-// Returns the view, or null. Never calls .json() on an empty body: 404, 413
-// and 429 carry none.
+// Returns the view, or null. 404, 413 and 429 carry an empty body, so the
+// body is only parsed for other statuses (and a parse failure is caught).
 async function call(method, path, body, opts) {
-  const mine = opts && opts.poll ? seq : ++seq;
+  const isPoll = !!(opts && opts.poll);
+  const mine = isPoll ? seq : ++seq;
   try {
     const r = await fetch(path, { method, headers: { "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined });
     if (r.status === 404) { ended(); return null; }
-    if (r.status === 429) { return null; }          // keep polling
-    if (r.status === 413) { if (!opts || !opts.poll) toast = "That didn't go through — try again."; return null; }
+    if (r.status === 429) { if (!isPoll) toast = "Too busy — try again in a moment"; return null; }
+    if (r.status === 413) { if (!isPoll) toast = "That didn't go through — try again."; return null; }
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) { if (!opts || !opts.poll) toast = data.detail || `error ${r.status}`; return null; }
+    if (!r.ok) { if (!isPoll) toast = data.detail || `error ${r.status}`; return null; }
     if (mine !== seq) return null;                  // a newer action overtook this poll
     return data;
   } catch (e) {
-    if (!opts || !opts.poll) toast = "network error";
+    if (!isPoll) toast = "network error";
+    if (isPoll && !view) loadFailed = true;
     return null;
   }
 }
@@ -129,15 +153,21 @@ async function act(method, path, body) {
   busy = true; toast = ""; render();
   const data = await call(method, path, body);
   busy = false;
-  if (data) { view = data; adding = false; }
+  if (data) { adopt(data); adding = false; }
   if (view && view.phase !== "ended") render();
 }
 
 async function poll() {
-  if (busy || document.visibilityState !== "visible") return;
+  if (inflight || busy || document.visibilityState !== "visible") return;
   if (view && view.phase === "ended") return;
-  const data = await call("GET", "api/state", null, { poll: true });
-  if (data && !busy) { view = data; render(); }
+  inflight = true;
+  try {
+    const data = await call("GET", "api/state", null, { poll: true });
+    if (data && !busy) adopt(data);
+  } finally {
+    inflight = false;
+  }
+  if (!(view && view.phase === "ended")) render();
 }
 
 const actions = {

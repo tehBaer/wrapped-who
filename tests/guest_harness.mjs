@@ -76,7 +76,8 @@ check("G4 It was + title", v.includes("It was Ola") && v.includes("Voodoo Child"
 check("G4 their song for own", /their song/.test(v));
 check("G4 right/wrong/no guess", v.includes("right") && v.includes("wrong") && v.includes("no guess"));
 check("G4 cover and artists", v.includes("https://i.scdn.co/image/c") && v.includes("Hendrix, X"));
-check("G4 top scores", v.indexOf("Kari") < v.indexOf("Anna") && v.includes("3"));
+check("G4 top scores exact lines in order",
+  v.includes('<li>Kari <span class="muted">3</span></li><li>Anna <span class="muted">1</span></li>'));
 check("G4 missing song does not throw", typeof guestHtml({ ...reveal, song: null }) === "string");
 check("G4 two owners", guestHtml({ ...reveal, owners: ["Ola", "Per"] }).includes("It was Ola and Per"));
 
@@ -113,6 +114,80 @@ check("G8 no rc-button", !html.includes("rc-button.js"));
 check("G8 relative links", /src="guest\.js"/.test(html) && /href="style\.css"/.test(html));
 check("G8 title", html.includes("<title>Guess Who?</title>"));
 check("G8 no inline script or handlers", !/<script(?![^>]*\bsrc=)/.test(html) && !/ on\w+=/.test(html));
+
+
+// L: lifecycle, with a fake fetch, fake timers and a counting #app element.
+function boot() {
+  const app = { _h: "", sets: 0, get innerHTML() { return this._h; }, set innerHTML(x) { this._h = x; this.sets++; } };
+  const calls = [];
+  const timers = [];
+  const lc = {
+    document: { getElementById: (id) => (id === "app" ? app : null), addEventListener() {},
+      visibilityState: "visible", activeElement: null },
+    window: { addEventListener() {} },
+    fetch: (url, opts) => new Promise((resolve) => calls.push({ url, opts, resolve })),
+    setInterval: (f) => { timers.push(f); return timers.length; },
+    clearInterval: (id) => { if (id) timers[id - 1] = null; },
+    setTimeout: () => 0, console,
+  };
+  vm.createContext(lc);
+  vm.runInContext(src, lc);
+  return { lc, app, calls, timers };
+}
+const reply = (c, status, body) => c.resolve({ ok: status < 300, status, json: async () => {
+  if (body === undefined) throw new Error("empty body"); return body; } });
+const tick = () => new Promise((r) => setImmediate(r));
+const viewA = { ...round, my_guess: null };
+
+{ // 404 ends the game and stops polling
+  const t = boot();
+  const p = vm.runInContext("poll()", t.lc);
+  reply(t.calls[0], 404); await p;
+  check("L1 404 renders ended", t.app.innerHTML.includes("This game has ended."));
+  vm.runInContext("poll()", t.lc); await tick();
+  check("L1 no more fetches after ended", t.calls.length === 1);
+}
+{ // 429 on a poll: no ended state, polling continues, no toast
+  const t = boot();
+  const p0 = vm.runInContext("poll()", t.lc); reply(t.calls[0], 200, viewA); await p0;
+  const p = vm.runInContext("poll()", t.lc);
+  reply(t.calls[1], 429); await p;
+  check("L2 429 poll keeps the view, no ended, no toast",
+    t.app.innerHTML.includes("Round 7") && !t.app.innerHTML.includes("ended") && !t.app.innerHTML.includes("Too busy"));
+  const p2 = vm.runInContext("poll()", t.lc); await tick();
+  check("L2 polling continues", t.calls.length === 3); reply(t.calls[2], 429); await p2;
+}
+{ // a 429 on a guess shows a toast
+  const t = boot();
+  const p0 = vm.runInContext("poll()", t.lc); reply(t.calls[0], 200, viewA); await p0;
+  const g = vm.runInContext('actions.guess({dataset:{pick:"o"}})', t.lc); await tick();
+  reply(t.calls[1], 429); await g;
+  check("L3 429 on guess toasts", t.app.innerHTML.includes("Too busy"));
+  check("L3 guess posts round and pick", JSON.parse(t.calls[1].opts.body).round === 7);
+}
+{ // an older poll response does not overwrite a newer view; one poll at a time
+  const t = boot();
+  const p0 = vm.runInContext("poll()", t.lc);
+  const p1 = vm.runInContext("poll()", t.lc); await tick();
+  check("L4 one poll in flight", t.calls.length === 1);
+  const g = vm.runInContext('(view = ' + JSON.stringify(viewA) + ', actions.guess({dataset:{pick:"o"}}))', t.lc); await tick();
+  reply(t.calls[1], 200, { ...viewA, my_guess: "o" }); await g;
+  reply(t.calls[0], 200, viewA); await p0; await p1;
+  check("L4 stale poll dropped", t.app.innerHTML.includes("Your guess: Ola"));
+}
+{ // unchanged view: innerHTML not reassigned; first-load failure message; toast clears on round change
+  const t = boot();
+  const p0 = vm.runInContext("poll()", t.lc); t.calls[0].resolve(Promise.reject(new Error("net"))); await p0;
+  check("L5 first-load failure message", t.app.innerHTML.includes("Can&#39;t reach") || t.app.innerHTML.includes("Can't reach"));
+  const p1 = vm.runInContext("poll()", t.lc); reply(t.calls[1], 200, viewA); await p1;
+  check("L5 message gone once a view arrives", !t.app.innerHTML.includes("reach the game") && t.app.innerHTML.includes("Round 7"));
+  const n = t.app.sets;
+  const p2 = vm.runInContext("poll()", t.lc); reply(t.calls[2], 200, { ...viewA }); await p2;
+  check("L5 unchanged view not re-rendered", t.app.sets === n);
+  vm.runInContext('toast = "old"', t.lc);
+  const p3 = vm.runInContext("poll()", t.lc); reply(t.calls[3], 200, { ...viewA, round: 8 }); await p3;
+  check("L5 toast clears on round change", !t.app.innerHTML.includes("old") && t.app.innerHTML.includes("Round 8"));
+}
 
 console.log(failures ? `${failures} failing` : "all checks passed");
 process.exit(failures ? 1 : 0);
