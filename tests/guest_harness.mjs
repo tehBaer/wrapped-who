@@ -125,8 +125,10 @@ function boot() {
   const calls = [];
   const timers = [];
   const timeouts = [];
+  const listeners = {};
   const lc = {
-    document: { getElementById: (id) => (id === "app" ? app : null), addEventListener() {},
+    document: { getElementById: (id) => (id === "app" ? app : null),
+      addEventListener(type, f) { (listeners[type] ||= []).push(f); },
       visibilityState: "visible", activeElement: null },
     window: { addEventListener() {} },
     // Never settles on its own (a reply() settles it), and ignores the abort signal.
@@ -141,7 +143,7 @@ function boot() {
   vm.runInContext(src, lc);
   // Fire every pending timeout of `ms` (the clock reaching it).
   const fire = (ms) => { for (const t of timeouts) if (t.live && t.ms === ms) { t.live = false; t.f(); } };
-  return { lc, app, calls, timers, timeouts, fire };
+  return { lc, app, calls, timers, timeouts, fire, listeners };
 }
 const reply = (c, status, body) => c.resolve({ ok: status < 300, status, json: async () => {
   if (body === undefined) throw new Error("empty body"); return body; } });
@@ -223,6 +225,17 @@ const viewA = { ...round, my_guess: null };
   check("T2 the next poll goes out", t.calls.length === 4);
   reply(t.calls[3], 200, viewA); await p2;
   check("T3 an answered request clears its timer", t.timeouts.every((x) => !x.live));
+}
+
+{ // Enter (the phone keyboard's Go) in the name box joins with that name
+  const t = boot();
+  const keys = t.listeners.keydown;
+  t.lc.document.getElementById = (id) => (id === "new-name" ? { value: " Ola " } : id === "app" ? t.app : null);
+  keys[0]({ key: "Enter", target: { id: "new-name" }, preventDefault() {} }); await tick();
+  check("K1 Enter in the name box posts a join", t.calls.length === 1 && t.calls[0].url === "api/join"
+    && JSON.parse(t.calls[0].opts.body).new_name === "Ola");
+  keys[0]({ key: "Enter", target: { id: "other" } }); await tick();
+  check("K1 Enter elsewhere does nothing", t.calls.length === 1);
 }
 
 console.log(failures ? `${failures} failing` : "all checks passed");

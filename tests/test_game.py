@@ -133,8 +133,24 @@ def _game(players, owners_by_track, cursor=0, revealed=False):
             "host_player": "h"}
 
 
-P = {"h": {"name": "Bjørn", "tracks": []}, "a": {"name": "anna", "tracks": []},
-     "b": {"name": "Ben", "tracks": []}}
+SONG = [{"id": "x"}]
+P = {"h": {"name": "Bjørn", "tracks": SONG}, "a": {"name": "anna", "tracks": SONG},
+     "b": {"name": "Ben", "tracks": SONG}}
+
+
+def test_players_without_songs_can_guess_but_are_never_a_choice():
+    # Someone who joined with "I'm not on the list" can never be the answer,
+    # so nobody gets their name as a button, and nobody can pick them.
+    players = {**P, "j": {"name": "Jacobi", "tracks": []}}
+    game = _game(players, [("t1", ["a"])])
+    assert [c["id"] for c in name_choices(game, "j")] == ["a", "b", "h"]   # they still guess
+    assert "j" not in [c["id"] for c in name_choices(game, "b")]
+    assert "j" not in [c["id"] for c in name_choices(game, None)]
+    record_guess(game, "j", 1, "a")
+    with pytest.raises(ValueError):
+        record_guess(game, "b", 1, "j")
+    with pytest.raises(ValueError):
+        set_group_pick(game, "j")
 
 
 def test_owner_guess_is_ignored_others_score():

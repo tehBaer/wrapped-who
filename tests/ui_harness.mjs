@@ -38,6 +38,16 @@ const running = { ...roster, mode: "own_phones", host_player: null, lobby: false
   rounds: [{ track_id: "t2", owners: ["u1"], skipped: false, guesses: {}, group_pick: null },
            { track_id: "t1", owners: ["host"], skipped: false, guesses: {}, group_pick: null }], started_at: 1 };
 
+// J: a player without songs (joined with "I'm not on the list") is never a
+// button to guess — they can never be the answer.
+{
+  const withJ = { ...running, players: { ...players, j: { name: "Jacobi", tracks: [] } } };
+  const own = screenHtml({ ...base, game: { ...withJ, host_player: "host" }, guessed: { guessed: 0, of: 3 } }, false);
+  check("J1 own phones: no guess button for a player without songs", own.includes('data-pick="u1"') && !own.includes('data-pick="j"'));
+  const one = screenHtml({ ...base, game: { ...withJ, mode: "one_screen" } }, false);
+  check("J2 one screen: no pick button for a player without songs", one.includes('data-pick="u1"') && !one.includes('data-pick="j"'));
+}
+
 // L: signed out shows the login card and nothing else
 const login = screenHtml({ ...base, auth: false, game: emptyGame }, false);
 check("L1 login screen", screenFor({ ...base, auth: false, game: emptyGame }) === "login");
@@ -169,7 +179,7 @@ const failed = { ...ownRound, game: { ...ownRound.game, started_at: null }, erro
 const polled = { ...ownRound, game: { ...ownRound.game, started_at: null } };
 const kept = carryError(failed, polled);
 check("E1 poll keeps the no_device card while the round is unplayed",
-  kept.error === "no_device" && screenHtml(kept, false).includes("Spotify found no speaker"));
+  kept.error === "no_device" && screenHtml(kept, false).includes("start the song on a speaker"));
 const prem = carryError({ ...failed, error: "premium", error_detail: "Premium required" }, polled);
 check("E2 poll keeps the premium card and its detail",
   screenHtml(prem, false).includes("Premium is required") && screenHtml(prem, false).includes("Premium required"));

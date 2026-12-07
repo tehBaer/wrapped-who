@@ -189,6 +189,8 @@ def _check_open_round(game: dict, pick: str) -> dict:
         raise ValueError("round already revealed")
     if pick not in game["players"]:
         raise ValueError("unknown pick")
+    if not game["players"][pick].get("tracks"):
+        raise ValueError("they have no songs in this game")
     return rnd
 
 
@@ -254,10 +256,13 @@ def group_score(game: dict) -> dict:
 
 
 def name_choices(game: dict, player_id: str | None) -> list[dict]:
-    """Every player but the asker, alphabetical. Never depends on the round,
-    so an owner's list looks the same as everyone else's."""
+    """Every player with songs but the asker, alphabetical. A player without
+    songs (joined with "I'm not on the list") guesses but is never the
+    answer, so they are never a choice. Never depends on the round, so an
+    owner's list looks the same as everyone else's."""
     return sorted(({"id": pid, "name": p["name"]}
-                   for pid, p in game["players"].items() if pid != player_id),
+                   for pid, p in game["players"].items()
+                   if pid != player_id and p.get("tracks")),
                   key=lambda c: c["name"].casefold())
 
 

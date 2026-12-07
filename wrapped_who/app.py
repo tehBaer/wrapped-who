@@ -430,6 +430,9 @@ def player_add(body: PlayerAdd):
             keep(hit)
         else:
             unmatched.append(query)
+    if not found:
+        # A player without songs can't be a round or an answer: don't add one.
+        raise HTTPException(400, "none of those songs were found — check the links or titles")
     key = g.player_key(name)
     with GAME_LOCK:
         game = store.game()
@@ -488,8 +491,12 @@ def _started_game() -> dict:
 def _pick_device() -> None:
     """Ask Spotify for a device (no lock held), then store only that answer."""
     devices = sp.devices()
-    active = [d for d in devices if d.get("is_active")] or devices
-    device_id = active[0].get("id") if active else None
+    # The playing device first; else a phone or computer (where the host has
+    # Spotify open) before an asleep smart speaker, which answers 403.
+    rank = lambda d: (not d.get("is_active"),
+                      (d.get("type") or "").lower() not in ("smartphone", "computer"))
+    best = min(devices, key=rank) if devices else None
+    device_id = best.get("id") if best else None
     with GAME_LOCK:
         game = store.game()
         game["device_id"] = device_id
@@ -522,7 +529,10 @@ def _play_current() -> dict:
     except SpotifyError as exc:
         if exc.status in (403, 404):
             _set_started(cursor, rnd["track_id"], None)
-            return _state(error="no_device" if exc.status == 404 else "premium",
+            # Spotify answers 403 for more than Premium: an asleep or
+            # restricted speaker gives 403 too. Only its own words decide.
+            premium = exc.status == 403 and "premium" in (exc.message or "").lower()
+            return _state(error="premium" if premium else "no_device",
                           error_detail=exc.message)
         raise
     _set_started(cursor, rnd["track_id"], time.time())

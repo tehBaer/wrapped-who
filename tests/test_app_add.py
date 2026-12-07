@@ -145,3 +145,11 @@ def test_cooldown_makes_add_429(client):
     r = c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:track:{A}"})
     assert r.status_code == 429
     assert "paste:kari" not in appmod.store.game()["players"]
+
+
+def test_nothing_found_adds_no_player(client):
+    c, fake = client
+    r = c.post("/api/players/add", json={"name": "Kari", "text": "Nothing By Nobody"})
+    assert r.status_code == 400
+    assert "found" in r.json()["detail"]
+    assert "paste:kari" not in appmod.store.game()["players"]

@@ -80,6 +80,9 @@ function rightOf(gs) { return `${gs.right} of ${gs.played} right`; }
 
 // A game saved before modes existed has mode null; it plays as one screen.
 function oneScreen(g) { return !ownPhones(g); }
+// Who can be the answer: players with songs. Someone who joined with "I'm not
+// on the list" guesses but is never a button (as game.name_choices).
+function answerIds(g) { return Object.keys(g.players).filter((id) => (g.players[id].tracks || []).length); }
 
 function endedCard(isBusy) {
   return `<div class="card"><p class="error">The guest link has ended.</p>
@@ -252,8 +255,9 @@ function roundHtml(st, isBusy, ui) {
   // play succeeds — see _play_current in app.py).
   if (!g.started_at) {
     if (st.error === "no_device") {
-      trouble = `<div class="card"><p class="error">Spotify found no speaker to play on.</p>
-        <p class="muted">Open Spotify on the speaker phone, play anything, then tap Retry.</p>
+      trouble = `<div class="card"><p class="error">Spotify couldn’t start the song on a speaker.</p>
+        <p class="muted">Open Spotify on the phone or speaker you want to use, play anything there, then tap Retry.</p>
+        <p class="muted">${esc(st.error_detail || "")}</p>
         <button class="primary" data-action="retry" ${isBusy ? "disabled" : ""}>Retry</button></div>`;
     } else if (st.error === "premium") {
       trouble = `<div class="card"><p class="error">Spotify says Premium is required to start playback from here.</p>
@@ -274,13 +278,13 @@ function roundHtml(st, isBusy, ui) {
     if (st.guessed) count = `<div class="counter">${st.guessed.guessed} of ${st.guessed.of} have guessed</div>`;
     if (g.host_player && g.players[g.host_player]) {
       const mine = (rnd.guesses || {})[g.host_player];
-      names = `<div class="names">${byName(g, Object.keys(g.players).filter((id) => id !== g.host_player)).map((c) =>
+      names = `<div class="names">${byName(g, answerIds(g).filter((id) => id !== g.host_player)).map((c) =>
         `<button data-action="guess" data-round="${n}" data-pick="${esc(c.id)}" aria-pressed="${c.id === mine ? "true" : "false"}" ${dis}>${esc(c.name)}</button>`).join("")}</div>`;
     }
     reveal = `<button class="primary huge" data-action="reveal" ${dis}>Reveal</button>`;
   } else {
     // One screen: the room agrees, the host taps; the tap is the reveal.
-    names = `<div class="names">${byName(g, Object.keys(g.players)).map((c) =>
+    names = `<div class="names">${byName(g, answerIds(g)).map((c) =>
       `<button data-action="pick" data-pick="${esc(c.id)}" ${dis}>${esc(c.name)}</button>`).join("")}</div>`;
   }
   const ended = ownPhones(g) && st.guest_link_ended ? endedCard(isBusy) : "";

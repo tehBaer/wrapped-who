@@ -206,6 +206,14 @@ document.addEventListener("click", (ev) => {
   if (fn) fn(btn);
 });
 
+// The phone keyboard's Go/Enter in the name box joins, like the Join button.
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && ev.target && ev.target.id === "new-name") {
+    if (ev.preventDefault) ev.preventDefault();
+    actions["join-new"]();
+  }
+});
+
 async function start() {
   await poll();
   if (!(view && view.phase === "ended")) polling = setInterval(poll, 2000);

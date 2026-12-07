@@ -75,6 +75,15 @@ def test_premium_403_is_reported(client):
     assert c.post("/api/game/start").json()["error"] == "premium"
 
 
+def test_other_403_is_a_speaker_problem_not_premium(client):
+    # An asleep speaker answers 403 "Restriction violated" — not a Premium issue.
+    c, fake = client
+    fake.play_error = SpotifyError(403, "Player command failed: Restriction violated")
+    body = c.post("/api/game/start").json()
+    assert body["error"] == "no_device"
+    assert body["error_detail"] == "Player command failed: Restriction violated"
+
+
 def test_reveal_next_skip_and_done(client):
     c, fake = client
     c.post("/api/game/start")
@@ -153,3 +162,13 @@ def test_resume_after_restart_reads_game_file(client):
     c.post("/api/game/reveal")
     s = c.get("/api/state").json()
     assert s["game"]["revealed"] is True and s["game"]["cursor"] == 0
+
+
+def test_device_choice_prefers_playing_then_phone_over_asleep_speaker(client):
+    c, fake = client
+    fake._devices = [{"id": "ada", "is_active": False, "type": "Speaker", "name": "ADA"},
+                     {"id": "ph", "is_active": False, "type": "Smartphone", "name": "Phone"}]
+    assert c.post("/api/game/start").json()["game"]["device_id"] == "ph"
+    fake._devices.append({"id": "tv", "is_active": True, "type": "TV", "name": "TV"})
+    c.post("/api/game/retry")
+    assert appmod.store.game()["device_id"] == "tv"
