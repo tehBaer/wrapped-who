@@ -31,7 +31,7 @@ EMPTY_GAME: dict = {
     "playlist": None,      # {"id", "name", "url", "collaborative"}
     "players": {},         # user_id -> {"name", "tracks": [...]}
     "read_at": None,
-    "rounds": [],          # [{"track_id", "owners": [user_id], "skipped": bool}]
+    "rounds": [],          # [{"track_id", "owners", "skipped", "guesses", "group_pick"}]
     "cursor": 0,
     "revealed": False,
     "device_id": None,
@@ -94,8 +94,13 @@ class Store:
         _atomic(self._p("usage.json"), usage)
 
     def game(self) -> dict:
-        # Merge over EMPTY_GAME so a file from an older shape still has every key.
-        return {**copy.deepcopy(EMPTY_GAME), **_read(self._p("game.json"), {})}
+        # Merge over EMPTY_GAME so a file from an older shape still has every key,
+        # and give rounds saved before guests their per-round keys too.
+        game = {**copy.deepcopy(EMPTY_GAME), **_read(self._p("game.json"), {})}
+        for rnd in game["rounds"]:
+            rnd.setdefault("guesses", {})
+            rnd.setdefault("group_pick", None)
+        return game
 
     def save_game(self, game: dict) -> None:
         _atomic(self._p("game.json"), game)

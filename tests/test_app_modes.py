@@ -225,17 +225,59 @@ def test_again_keeps_mode_guest_and_host_player_with_fresh_guesses(client):
     assert all(r["guesses"] == {} and r["group_pick"] is None for r in s["game"]["rounds"])
 
 
-def test_scores_in_state(client):
+class _PinnedOrder:
+    """An rng whose shuffle puts the rounds in a fixed track order."""
+    def __init__(self, order):
+        self.order = order
+
+    def shuffle(self, rounds):
+        rounds.sort(key=lambda r: self.order.index(r["track_id"]))
+
+
+@pytest.mark.parametrize("order, points", [(["t1", "t2"], 1), (["t2", "t1"], 0)])
+def test_scores_in_state(client, monkeypatch, order, points):
+    # Round 1 is the host's t1 (u1 guesses right and scores) or u1's own t2
+    # (u1's guess is "own" and never scores).
     c, _ = client
+    monkeypatch.setattr(appmod, "_rng", _PinnedOrder(order))
     c.post("/api/game/lobby"); c.post("/api/game/me", json={"player_id": "u1"})
     c.post("/api/game/start", json={"mode": "own_phones"})
-    rnd = appmod.store.game()["rounds"][0]
-    pick = "host" if "host" in rnd["owners"] else "u2"
-    c.post("/api/game/guess", json={"round": 1, "pick": pick})
+    assert [r["track_id"] for r in appmod.store.game()["rounds"]] == order
+    c.post("/api/game/guess", json={"round": 1, "pick": "host" if order[0] == "t1" else "u2"})
     s = c.post("/api/game/reveal").json()
-    u1 = next(x for x in s["scores"] if x["id"] == "u1")
-    # u1 owns t2; on that round their guess is "own" and never scores.
-    assert u1["points"] == (1 if pick == "host" else 0)
+    assert next(x for x in s["scores"] if x["id"] == "u1")["points"] == points
+
+
+def test_old_shape_game_still_answers_state(client):
+    # A game saved by the build before guests: rounds without guesses/group_pick.
+    c, _ = client
+    old = {k: v for k, v in appmod.store.game().items()
+           if k not in ("mode", "lobby", "guest", "host_player")}
+    old.update({"rounds": [{"track_id": "t1", "owners": ["host"], "skipped": False},
+                           {"track_id": "t2", "owners": ["u1", "u2"], "skipped": False}],
+                "cursor": 1, "revealed": True})
+    appmod.store.save_game(old)
+    r = c.get("/api/state")
+    assert r.status_code == 200
+    assert r.json()["group_score"] == {"right": 0, "played": 0}
+    assert c.post("/api/game/next").json()["done"] is True
+
+
+def test_any_host_change_keeps_the_link_alive(client, monkeypatch):
+    c, _ = client
+    t = [1000.0]; monkeypatch.setattr(appmod, "_now", lambda: t[0])
+    c.post("/api/game/lobby")
+    t[0] += 3 * 3600 - 60
+    assert c.patch("/api/players/u1", json={"name": "Anna B"}).status_code == 200
+    t[0] += 2 * 3600
+    assert c.get("/api/state").json()["guest_link"] is not None
+    t[0] += 1800                                       # 2.5 h after the rename
+    assert c.delete("/api/players/u2").json()["guest_link"] is not None
+    t[0] += 2 * 3600
+    assert c.get("/api/state").json()["guest_link"] is not None
+    t[0] += 3600                                       # GETs alone never do
+    c.get("/api/state")
+    assert c.get("/api/state").json()["guest_link"] is None
 
 
 # ---- R4: no Spotify call while the game lock is held ---------------------------
@@ -295,8 +337,12 @@ def test_spotify_calls_run_outside_the_lock_and_a_concurrent_guess_survives(clie
 
     fake.play = real_play
     c.post("/api/game/again")
-    while not c.post("/api/game/skip").json().get("done"):
-        pass
+    for _ in range(len(appmod.store.game()["rounds"])):
+        r = c.post("/api/game/skip")
+        assert r.status_code == 200
+        if r.json().get("done"):
+            break
+    assert r.json().get("done") is True
     assert held == []
     names = {x[0] for x in fake.calls}
     assert {"play", "pause", "devices", "playlist_items", "user_display_name"} <= names

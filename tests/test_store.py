@@ -61,3 +61,16 @@ def test_game_lock_is_reentrant():
     with GAME_LOCK:
         with GAME_LOCK:
             pass
+
+
+def test_old_shape_rounds_get_guesses_and_group_pick(store):
+    old = {k: v for k, v in EMPTY_GAME.items()
+           if k not in ("mode", "lobby", "guest", "host_player")}
+    old["rounds"] = [{"track_id": "t1", "owners": ["a"], "skipped": False},
+                     {"track_id": "t2", "owners": ["b"], "skipped": False,
+                      "guesses": {"a": "b"}, "group_pick": "b"}]
+    with open(os.path.join(store.dir, "game.json"), "w") as fh:
+        json.dump(old, fh)
+    r1, r2 = store.game()["rounds"]
+    assert r1["guesses"] == {} and r1["group_pick"] is None
+    assert r2["guesses"] == {"a": "b"} and r2["group_pick"] == "b"

@@ -37,13 +37,31 @@ GUEST_ORIGIN = os.environ.get("WRAPPED_WHO_GUEST_ORIGIN",
 
 store = Store()
 sp = Spotify(store)
-app = FastAPI(title="Guess Who?")
 
 
 def _now() -> float:
     """The guest-key clock. Module-level so one monkeypatch moves it for both
     sockets: the guest app calls `app._now()` at request time."""
     return time.time()
+
+
+def _activity(request: Request) -> None:
+    """Every change the host makes (any non-GET on this app) keeps a live
+    guest link alive. Polling GETs never do, and an ended link stays ended:
+    only New link (or Lobby / Own phones) makes a fresh one."""
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
+    with GAME_LOCK:
+        game = store.game()
+        now = _now()
+        if guests.guest_live(game, now):
+            guests.touch(game, now)
+            store.save_game(game)
+
+
+# The dependency applies to every route of the host app, and only to it: the
+# guest app (its own FastAPI) does its own touching.
+app = FastAPI(title="Guess Who?", dependencies=[Depends(_activity)])
 
 
 # ---- state & errors -------------------------------------------------------
@@ -379,21 +397,7 @@ def player_add(body: PlayerAdd):
 _rng = random.SystemRandom()
 
 
-def _activity(request: Request) -> None:
-    """Every write under /api/game/ is host activity and keeps a live guest
-    link alive. Polling GETs never do, and an ended link stays ended: only
-    New link (or Lobby / Own phones) makes a fresh one."""
-    if request.method == "GET":
-        return
-    with GAME_LOCK:
-        game = store.game()
-        now = _now()
-        if guests.guest_live(game, now):
-            guests.touch(game, now)
-            store.save_game(game)
-
-
-game_api = APIRouter(prefix="/api/game", dependencies=[Depends(_activity)])
+game_api = APIRouter(prefix="/api/game")
 
 
 def _players_with_songs(game: dict) -> dict:
