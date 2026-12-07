@@ -41,10 +41,14 @@ function songsPicker(g, dis) {
   const n = g.songs_each || 10;
   const steps = SONG_STEPS.includes(n) ? SONG_STEPS : [...SONG_STEPS, n].sort((a, b) => a - b);
   const most = Math.max(0, ...Object.values(g.players).map((p) => (p.tracks || []).length));
+  const random = g.songs_pick === "random";
   return `<label class="muted" for="songs-each">Songs from each list</label>
     <select id="songs-each" ${dis}>${steps.map((k) =>
       `<option value="${k}"${k === n ? " selected" : ""}>${k}</option>`).join("")}</select>
-    <p class="muted">From the top of each list${most && most < n ? ` — the longest has ${most}` : ""}.</p>`;
+    <select id="songs-pick" aria-label="Which songs" ${dis}>
+      <option value="top"${random ? "" : " selected"}>From the top</option>
+      <option value="random"${random ? " selected" : ""}>At random from the whole list</option></select>
+    <p class="muted">${random ? "Picked at random from everything in each list" : "From the top of each list"}${most && most < n ? ` — the longest has ${most}` : ""}.</p>`;
 }
 
 function autoToggle(isBusy, ui) {
@@ -428,7 +432,7 @@ function render() {
   syncPolling();
   // An open songs picker would close under a re-render (a guest joining);
   // its change blurs it, and the next poll paints what was held back.
-  const picking = document.activeElement && document.activeElement.id === "songs-each";
+  const picking = document.activeElement && ["songs-each", "songs-pick"].includes(document.activeElement.id);
   if (picking) return;
   const html = screenHtml(state, busy);
   if (!sameScreen(html, lastHtml)) paint(html);
@@ -685,6 +689,9 @@ document.addEventListener("change", (ev) => {
   } else if (input && input.id === "songs-each") {
     if (input.blur) input.blur();
     api("POST", "/api/game/songs", { songs_each: Number(input.value) });
+  } else if (input && input.id === "songs-pick") {
+    if (input.blur) input.blur();
+    api("POST", "/api/game/songs", { pick: input.value });
   }
 });
 

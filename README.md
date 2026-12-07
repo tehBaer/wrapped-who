@@ -17,7 +17,9 @@ screen or on their own phones.
    app read other people's playlists, so paste your copy, not theirs. Song
    links or titles, one per line, work too.
 4. **Songs from each list** (on the Start card and in the lobby, 10 by
-   default): how many songs from the top of each list the next game plays.
+   default): how many songs of each list the next game plays — **from the
+   top**, or **at random from the whole list** (then a song that is in two
+   people's lists belongs to both, whoever's pick brought it in).
    Pasted titles are only searched up to that number.
 5. **Start game** — pick a mode:
    - **One screen**: a song plays on your active Spotify device. Everyone

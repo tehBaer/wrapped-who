@@ -371,6 +371,18 @@ check("A6 setup: a songs-each picker showing the game's number, 1 to 100",
   check("S2 host reveal: Scores heading and all seven players", h.includes(">Scores<") && (h.match(/<li>P\d/g) || []).length === 7);
 }
 
+{ // Top or random: a second picker, posting `pick`
+  const top = screenHtml({ ...base, game: roster }, false);
+  const rnd = screenHtml({ ...base, game: { ...roster, songs_pick: "random" } }, false);
+  check("P1 songs-pick: From the top by default, random when set",
+    /value="top" selected/.test(top) && /value="random" selected/.test(rnd)
+    && rnd.includes("Picked at random"));
+  const t = bootHost();
+  t.listeners.change[0]({ target: { id: "songs-pick", value: "random", dataset: {} } }); await settle();
+  const c = t.calls.find((x) => x.url === "/api/game/songs");
+  check("P2 the pick picker posts pick", c && JSON.parse(c.opts.body).pick === "random");
+}
+
 // U: "everyone has guessed" and Auto (2026-12-07)
 {
   const rs = (q, extra) => ({ ...base, game: { ...running, host_player: "host", ...(extra || {}) }, guessed: q,

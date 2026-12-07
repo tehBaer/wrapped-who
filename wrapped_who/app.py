@@ -481,7 +481,8 @@ def _players_with_songs(game: dict) -> dict:
 def _new_rounds(game: dict) -> None:
     """Fresh rounds (empty guesses, no group pick) from every player with songs."""
     game["rounds"] = g.build_rounds(_players_with_songs(game), _rng,
-                                    per_player=game.get("songs_each") or 10)
+                                    per_player=game.get("songs_each") or 10,
+                                    pick=game.get("songs_pick") or "top")
     game.update({"cursor": 0, "revealed": False, "started_at": None, "lobby": False})
 
 
@@ -752,17 +753,22 @@ def game_pick(body: GroupPick):
 
 
 class SongsEach(BaseModel):
-    songs_each: int
+    songs_each: int | None = None
+    pick: Literal["top", "random"] | None = None
 
 
 @game_api.post("/songs")
 def game_songs(body: SongsEach):
-    """How many songs from the top of each list the next game uses."""
-    if not 1 <= body.songs_each <= 100:
+    """How many songs of each list the next game uses, and whether they are
+    the top ones or picked at random from the whole list."""
+    if body.songs_each is not None and not 1 <= body.songs_each <= 100:
         raise HTTPException(400, "songs each must be 1 to 100")
     with GAME_LOCK:
         game = store.game()
-        game["songs_each"] = body.songs_each
+        if body.songs_each is not None:
+            game["songs_each"] = body.songs_each
+        if body.pick is not None:
+            game["songs_pick"] = body.pick
         store.save_game(game)
     return _state()
 

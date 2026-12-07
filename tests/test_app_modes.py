@@ -579,3 +579,12 @@ def test_songs_each_caps_each_players_rounds(client):
     c.post("/api/game/songs", json={"songs_each": 4})
     rounds = c.post("/api/game/start", json={"mode": "one_screen"}).json()["game"]["rounds"]
     assert sorted(r["track_id"] for r in rounds) == ["a0", "a1", "a2", "a3", "b0", "b1"]
+
+
+def test_songs_pick_is_stored_and_checked(client):
+    c, _ = client
+    assert appmod.store.game()["songs_pick"] == "top"
+    s = c.post("/api/game/songs", json={"pick": "random"}).json()["game"]
+    assert s["songs_pick"] == "random" and s["songs_each"] == 10        # the number is left alone
+    assert c.post("/api/game/songs", json={"pick": "sideways"}).status_code == 422
+    assert c.post("/api/game/songs", json={"songs_each": 4}).json()["game"]["songs_pick"] == "random"

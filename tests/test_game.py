@@ -262,3 +262,27 @@ def test_build_rounds_takes_each_players_top_n_only():
     assert sorted(r["track_id"] for r in rounds) == ["t1", "t4"]
     # t1 is A's #1 but B's #2: with one song each, only A owns that round.
     assert next(r for r in rounds if r["track_id"] == "t1")["owners"] == ["u1"]
+
+
+def test_build_rounds_random_picks_n_from_each_whole_list():
+    mk = lambda t: g.track_from_item(item(t))
+    players = {"u1": {"name": "A", "tracks": [mk(f"a{i}") for i in range(10)] + [mk("both")]},
+               "u2": {"name": "B", "tracks": [mk("both"), mk("b1"), mk("b2")]}}
+    seen = set()
+    for seed in range(30):
+        rounds = g.build_rounds(players, random.Random(seed), per_player=2, pick="random")
+        ids = [r["track_id"] for r in rounds]
+        a_ids = [t for t in ids if t.startswith("a")]
+        assert len(ids) == len(set(ids)) and len(a_ids) <= 2
+        seen.update(a_ids)
+        both = next((r for r in rounds if r["track_id"] == "both"), None)
+        if both:      # in both whole lists: both own it, whoever's pick brought it in
+            assert sorted(both["owners"]) == ["u1", "u2"]
+    assert len(seen) > 4          # not just the top two: picks come from the whole list
+
+
+def test_build_rounds_top_is_the_default():
+    mk = lambda t: g.track_from_item(item(t))
+    players = {"u1": {"name": "A", "tracks": [mk("t1"), mk("t2"), mk("t3")]}}
+    ids = {r["track_id"] for r in g.build_rounds(players, random.Random(1), per_player=2)}
+    assert ids == {"t1", "t2"}
