@@ -97,3 +97,17 @@ def test_read_resets_a_started_game(client):
     appmod.store.save_game(g)
     game = c.post("/api/playlist/read").json()["game"]
     assert game["rounds"] == [] and game["cursor"] == 0
+
+
+def test_read_keeps_pasted_and_joined_players(client):
+    c, fake = client
+    c.post("/api/playlist", json={})
+    g = appmod.store.game()
+    g["players"]["paste:kari"] = {"name": "Kari", "tracks": []}
+    g["mode"], g["lobby"] = "own_phones", True
+    g["guest"] = {"key": "k", "last_activity": 1.0, "devices": {}}
+    appmod.store.save_game(g)
+    players = c.post("/api/playlist/read").json()["game"]["players"]
+    assert "paste:kari" in players and players["paste:kari"]["name"] == "Kari"
+    after = appmod.store.game()
+    assert after["guest"]["key"] == "k" and after["mode"] == "own_phones" and after["lobby"] is True

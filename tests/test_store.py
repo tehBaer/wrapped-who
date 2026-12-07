@@ -41,3 +41,23 @@ def test_empty_game_is_never_shared(store):
     g = store.game()
     g["players"]["x"] = {}
     assert store.game() == EMPTY_GAME
+
+
+def test_old_game_file_gets_new_keys_as_defaults(store):
+    old = {k: v for k, v in EMPTY_GAME.items()
+           if k not in ("mode", "lobby", "guest", "host_player")}
+    old["cursor"] = 4
+    with open(os.path.join(store.dir, "game.json"), "w") as fh:
+        json.dump(old, fh)
+    g = store.game()
+    assert g["cursor"] == 4
+    assert (g["mode"], g["lobby"], g["guest"], g["host_player"]) == (None, False, None, None)
+    g["players"]["x"] = {}
+    assert store.game()["players"] == {}
+
+
+def test_game_lock_is_reentrant():
+    from wrapped_who.store import GAME_LOCK
+    with GAME_LOCK:
+        with GAME_LOCK:
+            pass

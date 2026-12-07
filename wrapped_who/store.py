@@ -16,11 +16,16 @@ import copy
 import json
 import os
 import tempfile
+import threading
 
 DATA_DIR = os.environ.get(
     "WRAPPED_WHO_DATA",
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"),
 )
+
+# Every route that loads and then saves the game holds this for the whole route,
+# so two phones answering at once cannot overwrite each other's change.
+GAME_LOCK = threading.RLock()
 
 EMPTY_GAME: dict = {
     "playlist": None,      # {"id", "name", "url", "collaborative"}
@@ -31,6 +36,10 @@ EMPTY_GAME: dict = {
     "revealed": False,
     "device_id": None,
     "started_at": None,
+    "mode": None,          # "one_screen" | "own_phones"
+    "lobby": False,
+    "guest": None,         # {"key", "last_activity", "devices": {cookie: player_id}}
+    "host_player": None,
 }
 
 

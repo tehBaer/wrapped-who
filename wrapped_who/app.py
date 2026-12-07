@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from . import game as g
 from .spotify import DAILY_CAP, REDIRECT_URI, AuthNeeded, Cooldown, Spotify, SpotifyError
-from .store import Store
+from .store import GAME_LOCK, Store
 
 log = logging.getLogger("uvicorn.error")
 
@@ -164,28 +164,32 @@ def playlist_create(body: PlaylistCreate):
 @app.post("/api/playlist/read")
 def playlist_read():
     _require_auth()
-    game = store.game()
-    if not game["playlist"]:
-        raise HTTPException(409, "create the playlist first")
-    entries = sp.playlist_items(game["playlist"]["id"])
-    tokens = store.tokens()
-    names: dict[str, str] = {}
-    if tokens.get("user_id"):
-        names[tokens["user_id"]] = tokens.get("display_name") or tokens["user_id"]
-    # Look up only ids the roster has never named — a repeat read is one call.
-    for entry in entries:
-        uid = (entry.get("added_by") or {}).get("id")
-        # Only adders with at least one playable item get a lookup — a friend
-        # whose sole entry is a local file is skipped entirely, and a call to
-        # name them would be a call for nothing.
-        if uid and uid not in names and uid not in game["players"] \
-                and g.track_from_item(entry) is not None:
-            names[uid] = sp.user_display_name(uid) or uid
-    players, skipped = g.group_items(entries, names, existing=game["players"])
-    game.update({"players": players, "read_at": time.time(),
-                 "rounds": [], "cursor": 0, "revealed": False, "started_at": None})
-    store.save_game(game)
-    return _state(read={"skipped": skipped, "players": len(players)})
+    with GAME_LOCK:
+        game = store.game()
+        if not game["playlist"]:
+            raise HTTPException(409, "create the playlist first")
+        entries = sp.playlist_items(game["playlist"]["id"])
+        tokens = store.tokens()
+        names: dict[str, str] = {}
+        if tokens.get("user_id"):
+            names[tokens["user_id"]] = tokens.get("display_name") or tokens["user_id"]
+        # Look up only ids the roster has never named — a repeat read is one call.
+        for entry in entries:
+            uid = (entry.get("added_by") or {}).get("id")
+            # Only adders with at least one playable item get a lookup — a friend
+            # whose sole entry is a local file is skipped entirely, and a call to
+            # name them would be a call for nothing.
+            if uid and uid not in names and uid not in game["players"] \
+                    and g.track_from_item(entry) is not None:
+                names[uid] = sp.user_display_name(uid) or uid
+        players, skipped = g.group_items(entries, names, existing=game["players"])
+        # Pasted and joined players have no adder on the playlist; keep them.
+        players.update({k: v for k, v in game["players"].items()
+                        if k.startswith(g.PASTE_PREFIX)})
+        game.update({"players": players, "read_at": time.time(),
+                     "rounds": [], "cursor": 0, "revealed": False, "started_at": None})
+        store.save_game(game)
+        return _state(read={"skipped": skipped, "players": len(players)})
 
 
 @app.patch("/api/players/{user_id}")
