@@ -560,6 +560,76 @@ def _play_current(on_active: bool = False) -> dict:
                           error_detail=exc.message)
         raise
     _set_started(cursor, rnd["track_id"], time.time())
+    _top_up_queue(cursor)
+    return _state()
+
+
+QUEUE_AHEAD = 2      # songs kept in Spotify's queue, so Next is a skip, not a fresh play
+
+
+def _ahead(cursor: int) -> list[tuple[str, str]]:
+    """(track id, uri) of the next QUEUE_AHEAD rounds after `cursor`."""
+    with GAME_LOCK:
+        game = store.game()
+        out = []
+        for rnd in game["rounds"][cursor + 1:cursor + 1 + QUEUE_AHEAD]:
+            try:
+                out.append((rnd["track_id"], g.track_for_round(game, rnd)["uri"]))
+            except (KeyError, StopIteration, TypeError):
+                continue
+        return out
+
+
+def _top_up_queue(cursor: int, queue: list[str] | None = None) -> None:
+    """Add whatever of the next two songs Spotify's queue lacks. Best effort:
+    the song already plays, so a failure here is only logged; the next Next
+    then falls back to a fresh play."""
+    try:
+        if queue is None:
+            queue = sp.player_queue()["queue"]
+        for track_id, uri in _ahead(cursor):
+            if track_id not in queue:
+                sp.add_to_queue(uri)
+                queue = [*queue, track_id]
+    except (SpotifyError, Cooldown, AuthNeeded) as exc:
+        log.info("queueing the next songs failed (the song plays): %s", exc)
+
+
+SKIP_THROUGH = 4     # leftovers from an earlier run skipped through, at most
+
+
+def _advance_playback() -> dict:
+    """Next and Skip: the round's song is already waiting in Spotify's queue,
+    so skip to it — no fresh play, which made the phone's Spotify stop. If
+    the song already plays (the last one ended on its own) nothing is
+    skipped; if it isn't queued at all, a fresh play on the active device.
+    Then the queue is topped up to two again. No lock is held here."""
+    with GAME_LOCK:
+        game = store.game()
+        cursor = game["cursor"]
+        rnd = g.current_round(game)
+        if rnd is None:
+            raise HTTPException(409, "the game is over")
+        target = rnd["track_id"]
+    try:
+        player = sp.player_queue()
+    except SpotifyError as exc:
+        log.info("reading the queue failed, playing afresh: %s", exc)
+        return _play_current(on_active=True)
+    queue = player["queue"]
+    if player["current"] != target:
+        if target not in queue[:SKIP_THROUGH]:
+            return _play_current(on_active=True)
+        steps = queue.index(target) + 1
+        try:
+            for _ in range(steps):
+                sp.skip_next()
+        except SpotifyError as exc:
+            log.info("skipping to the queued song failed, playing afresh: %s", exc)
+            return _play_current(on_active=True)
+        queue = queue[steps:]
+    _set_started(cursor, target, time.time())
+    _top_up_queue(cursor, queue)
     return _state()
 
 
@@ -768,7 +838,7 @@ def _move(step) -> dict:
         except (SpotifyError, Cooldown) as exc:
             log.info("pause after last round failed (harmless, game is over): %s", exc)
         return _state(done=True)
-    return _play_current(on_active=True)
+    return _advance_playback()
 
 
 @game_api.post("/next")

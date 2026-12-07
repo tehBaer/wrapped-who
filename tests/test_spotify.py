@@ -396,3 +396,29 @@ def test_player_command_with_a_non_json_200_body_is_fine(store):
     assert c.pause() is None
     c = Spotify(store, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b" \n")))
     assert c.play("spotify:track:x") is None
+
+
+def test_player_queue_reads_ids_and_prefers_the_original_of_a_relinked_track(store):
+    authed_store(store)
+    script = Script((200, {"currently_playing": {"id": "x2", "linked_from": {"id": "x1"}},
+                           "queue": [{"id": "q1"}, {"id": "q2", "linked_from": {"id": "o2"}}]}, None))
+    c = client(store, script)
+    assert c.player_queue() == {"current": "x1", "queue": ["q1", "o2"]}
+    assert script.requests[0].method == "GET" and script.requests[0].url.path == "/v1/me/player/queue"
+
+
+def test_player_queue_with_nothing_playing(store):
+    authed_store(store)
+    c = Spotify(store, transport=httpx.MockTransport(lambda r: httpx.Response(204)))
+    assert c.player_queue() == {"current": None, "queue": []}
+
+
+def test_add_to_queue_and_skip_next_requests(store):
+    authed_store(store)
+    script = Script((204, None, None), (204, None, None))
+    c = client(store, script)
+    c.add_to_queue("spotify:track:abc")
+    c.skip_next()
+    a, b = script.requests
+    assert (a.method, a.url.path, a.url.params["uri"]) == ("POST", "/v1/me/player/queue", "spotify:track:abc")
+    assert (b.method, b.url.path) == ("POST", "/v1/me/player/next")

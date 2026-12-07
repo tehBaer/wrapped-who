@@ -25,6 +25,9 @@ class FakeSpotify:
         self.pause_error = pause_error      # exception to raise from pause(), once
         self.spent = 0
         self.calls: list[tuple] = []
+        # The player as Spotify sees it: what plays, and the user queue (ids).
+        self.current: str | None = None
+        self.queued: list[str] = []
 
     def _call(self, *entry):
         if self.block:
@@ -85,6 +88,19 @@ class FakeSpotify:
         self._call("play", uri, device_id)
         if self.play_error:
             raise self.play_error
+        self.current = uri.rsplit(":", 1)[-1]        # the user queue survives a play, as on Spotify
+
+    def player_queue(self):
+        self._call("player_queue")
+        return {"current": self.current, "queue": list(self.queued)}
+
+    def add_to_queue(self, uri):
+        self._call("add_to_queue", uri.rsplit(":", 1)[-1])
+        self.queued.append(uri.rsplit(":", 1)[-1])
+
+    def skip_next(self):
+        self._call("skip_next")
+        self.current = self.queued.pop(0) if self.queued else None
 
     def pause(self):
         self._call("pause")

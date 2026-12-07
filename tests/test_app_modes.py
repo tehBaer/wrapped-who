@@ -300,7 +300,8 @@ def _lock_free_elsewhere() -> bool:
 def test_spotify_calls_run_outside_the_lock_and_a_concurrent_guess_survives(client):
     c, fake = client
     held = []
-    for name in ("play", "pause", "devices", "playlist_items", "user_display_name"):
+    for name in ("play", "pause", "devices", "playlist_items", "user_display_name",
+                 "player_queue", "add_to_queue", "skip_next"):
         real = getattr(fake, name)
 
         def wrapped(*a, _real=real, _name=name, **kw):
@@ -316,21 +317,26 @@ def test_spotify_calls_run_outside_the_lock_and_a_concurrent_guess_survives(clie
     c.post("/api/game/start", json={"mode": "own_phones"})
     c.post("/api/game/retry")
 
-    # A guest guesses on the new round while the host's Next is inside sp.play().
-    real_play = fake.play
+    # A guest guesses on the new round while the host's Next is inside
+    # Spotify's skip to the queued song.
+    real_play, real_skip = fake.play, fake.skip_next
 
-    def play_with_guest_guess(uri, device_id=None):
+    def guest_guesses():
         def guest():
             with GAME_LOCK:
                 game = appmod.store.game()
                 gm.record_guess(game, "u1", game["cursor"] + 1, "u9")
                 appmod.store.save_game(game)
         t = threading.Thread(target=guest); t.start(); t.join(timeout=2)
-        assert not t.is_alive(), "guest write blocked: the route held GAME_LOCK during play()"
-        return real_play(uri, device_id)
-    fake.play = play_with_guest_guess
+        assert not t.is_alive(), "guest write blocked: the route held GAME_LOCK during a Spotify call"
+
+    def skip_with_guest_guess():
+        guest_guesses()
+        return real_skip()
+    fake.skip_next = skip_with_guest_guess
 
     s = c.post("/api/game/next").json()
+    fake.skip_next = real_skip
     assert s["game"]["started_at"] is not None
     assert s["game"]["rounds"][1]["guesses"] == {"u1": "u9"}
     assert appmod.store.game()["rounds"][1]["guesses"] == {"u1": "u9"}

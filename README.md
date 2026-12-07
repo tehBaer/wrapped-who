@@ -66,6 +66,8 @@ screen or on their own phones.
 
 ## Budget
 
-Roughly 4 + N calls to set a game up (N friends, first read only) and one
-call per round. Guards: 300/day, 12 per minute, shared account cooldowns.
+Roughly 4 + N calls to set a game up (N friends, first read only) and three
+calls per round: Spotify always has the next two songs queued, and Next reads
+the queue, skips to the next song and queues one more. A 45-song game spends
+about 140 of the day's 300. Guards: 300/day, 12 per minute, shared account cooldowns.
 See `CLAUDE.md`.

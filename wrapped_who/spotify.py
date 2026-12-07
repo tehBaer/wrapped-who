@@ -436,5 +436,24 @@ class Spotify:
     def pause(self) -> None:
         self.request("PUT", "/me/player/pause")
 
+    def player_queue(self) -> dict:
+        """What plays now and the queue after it, as track ids. Spotify may
+        play a relinked copy of a track; its original id is used then, so it
+        matches the id the game stored."""
+        data = self.request("GET", "/me/player/queue") or {}
+
+        def tid(item):
+            if not isinstance(item, dict):
+                return None
+            return (item.get("linked_from") or {}).get("id") or item.get("id")
+        return {"current": tid(data.get("currently_playing")),
+                "queue": [tid(i) for i in data.get("queue") or []]}
+
+    def add_to_queue(self, uri: str) -> None:
+        self.request("POST", "/me/player/queue", params={"uri": uri})
+
+    def skip_next(self) -> None:
+        self.request("POST", "/me/player/next")
+
     def now_playing(self) -> dict | None:
         return self.request("GET", "/me/player")
