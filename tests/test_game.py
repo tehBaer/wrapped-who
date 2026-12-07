@@ -115,3 +115,111 @@ def test_track_for_round_raises_when_no_remaining_owner_has_it():
             "rounds": [{"track_id": "t1", "owners": ["u1", "u2"], "skipped": False}]}
     with pytest.raises(KeyError):
         g.track_for_round(game, game["rounds"][0])
+
+
+# --- guesses and scoring ---------------------------------------------------
+
+from wrapped_who.game import (  # noqa: E402
+    group_score, guessed_count, joined_ids, name_choices, played_rounds,
+    record_guess, round_results, scores, set_group_pick,
+)
+
+
+def _game(players, owners_by_track, cursor=0, revealed=False):
+    rounds = [{"track_id": t, "owners": o, "skipped": False, "guesses": {}, "group_pick": None}
+              for t, o in owners_by_track]
+    return {"players": players, "rounds": rounds, "cursor": cursor, "revealed": revealed,
+            "guest": {"key": "k", "last_activity": 0, "devices": {"c1": "a", "c2": "b"}},
+            "host_player": "h"}
+
+
+P = {"h": {"name": "Bjørn", "tracks": []}, "a": {"name": "anna", "tracks": []},
+     "b": {"name": "Ben", "tracks": []}}
+
+
+def test_owner_guess_is_ignored_others_score():
+    game = _game(P, [("t1", ["a"])])
+    record_guess(game, "a", 1, "b")          # decoy
+    record_guess(game, "b", 1, "a")          # right
+    record_guess(game, "h", 1, "b")          # wrong
+    game["revealed"] = True
+    assert round_results(game, game["rounds"][0]) == {"h": "wrong", "a": "own", "b": "right"}
+    # points desc, then name casefold: "anna" < "bjørn"
+    assert [(s["id"], s["points"]) for s in scores(game)] == [("b", 1), ("a", 0), ("h", 0)]
+
+
+def test_shared_song_either_owner_right_neither_owner_scores():
+    game = _game(P, [("t1", ["a", "b"])])
+    record_guess(game, "h", 1, "b"); record_guess(game, "a", 1, "b"); game["revealed"] = True
+    assert round_results(game, game["rounds"][0]) == {"h": "right", "a": "own", "b": "own"}
+
+
+def test_guess_for_old_round_refused():
+    game = _game(P, [("t1", ["a"]), ("t2", ["b"])], cursor=1)
+    with pytest.raises(ValueError):
+        record_guess(game, "h", 1, "a")
+    assert game["rounds"][1]["guesses"] == {}
+
+
+def test_guess_refused_after_reveal_and_for_self_and_unknown():
+    game = _game(P, [("t1", ["a"])], revealed=True)
+    with pytest.raises(ValueError):
+        record_guess(game, "h", 1, "a")
+    game["revealed"] = False
+    for args in [("h", 1, "h"), ("h", 1, "zz"), ("zz", 1, "a")]:
+        with pytest.raises(ValueError):
+            record_guess(game, *args)
+
+
+def test_guess_can_change_until_reveal():
+    game = _game(P, [("t1", ["a"])])
+    record_guess(game, "h", 1, "b"); record_guess(game, "h", 1, "a")
+    assert game["rounds"][0]["guesses"] == {"h": "a"}
+
+
+def test_name_choices_same_for_owner_and_others():
+    game = _game(P, [("t1", ["a"])])
+    assert [c["id"] for c in name_choices(game, "a")] == ["b", "h"]       # Ben, Bjørn
+    assert [c["id"] for c in name_choices(game, "b")] == ["a", "h"]       # anna, Bjørn
+
+
+def test_guessed_count_includes_owner_decoy():
+    game = _game(P, [("t1", ["a"])])
+    record_guess(game, "a", 1, "b")
+    assert guessed_count(game) == {"guessed": 1, "of": 3}
+
+
+def test_skipped_rounds_dont_score_and_group_score():
+    game = _game(P, [("t1", ["a"]), ("t2", ["b"]), ("t3", ["h"])], cursor=2)
+    game["rounds"][0]["group_pick"] = "a"; game["rounds"][1]["skipped"] = True
+    set_group_pick(game, "a")                 # current round t3, wrong
+    assert game["revealed"] is True
+    assert group_score(game) == {"right": 1, "played": 2}
+    assert [r["track_id"] for r in played_rounds(game)] == ["t1", "t3"]
+
+
+def test_set_group_pick_refused_when_done_or_unknown():
+    game = _game(P, [("t1", ["a"])], cursor=1)
+    with pytest.raises(ValueError):
+        set_group_pick(game, "a")
+    game["cursor"] = 0
+    with pytest.raises(ValueError):
+        set_group_pick(game, "zz")
+    assert game["revealed"] is False
+
+
+def test_one_screen_game_without_guest_or_host_player():
+    for extra in ({}, {"guest": None, "host_player": None}):
+        game = {k: v for k, v in _game(P, [("t1", ["a"])]).items()
+                if k not in ("guest", "host_player")}
+        game.update(extra)
+        assert joined_ids(game) == []
+        assert guessed_count(game) == {"guessed": 0, "of": 0}
+        assert [c["id"] for c in name_choices(game, None)] == ["a", "b", "h"]
+
+
+def test_joined_ids_dedupes_and_drops_deleted_players():
+    game = _game(P, [("t1", ["a"])])
+    game["guest"]["devices"] = {"c1": "a", "c2": "a", "c3": "gone"}
+    game["host_player"] = "a"
+    assert joined_ids(game) == ["a"]

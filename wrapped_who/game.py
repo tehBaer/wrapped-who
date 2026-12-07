@@ -122,7 +122,8 @@ def build_rounds(players: dict, rng) -> list[dict]:
                 owners[track["id"]] = []
                 order.append(track["id"])
             owners[track["id"]].append(user_id)
-    rounds = [{"track_id": tid, "owners": owners[tid], "skipped": False} for tid in order]
+    rounds = [{"track_id": tid, "owners": owners[tid], "skipped": False,
+               "guesses": {}, "group_pick": None} for tid in order]
     rng.shuffle(rounds)
     return rounds
 
@@ -178,3 +179,102 @@ def skip(game: dict) -> dict:
     if rnd is not None:
         rnd["skipped"] = True
     return advance(game)
+
+
+def _check_open_round(game: dict, pick: str) -> dict:
+    rnd = current_round(game)
+    if rnd is None:
+        raise ValueError("no current round")
+    if game["revealed"]:
+        raise ValueError("round already revealed")
+    if pick not in game["players"]:
+        raise ValueError("unknown pick")
+    return rnd
+
+
+def record_guess(game: dict, player_id: str, round_no: int, pick: str) -> None:
+    """A phone's guess for the round on screen; `round_no` is 1-based.
+
+    An owner may guess too (a decoy), so the owner is not told apart by
+    whether they can guess. Their own result is "own" and never scores.
+    """
+    if round_no != game["cursor"] + 1:
+        raise ValueError("not the current round")
+    rnd = _check_open_round(game, pick)
+    if player_id not in game["players"]:
+        raise ValueError("unknown player")
+    if pick == player_id:
+        raise ValueError("cannot pick yourself")
+    rnd["guesses"][player_id] = pick
+
+
+def set_group_pick(game: dict, pick: str) -> None:
+    """One-screen play: the room agrees on a name, then the round is revealed."""
+    rnd = _check_open_round(game, pick)
+    rnd["group_pick"] = pick
+    game["revealed"] = True
+
+
+def round_results(game: dict, rnd: dict) -> dict[str, str]:
+    results = {}
+    for pid in game["players"]:
+        if pid in rnd["owners"]:
+            results[pid] = "own"
+        elif pid in rnd["guesses"]:
+            results[pid] = "right" if rnd["guesses"][pid] in rnd["owners"] else "wrong"
+        else:
+            results[pid] = "none"
+    return results
+
+
+def played_rounds(game: dict) -> list[dict]:
+    """Rounds that count: before the cursor, plus the current one once
+    revealed, minus skipped."""
+    rounds = list(game["rounds"][:game["cursor"]])
+    if game["revealed"] and not is_done(game):
+        rounds.append(game["rounds"][game["cursor"]])
+    return [r for r in rounds if not r["skipped"]]
+
+
+def scores(game: dict) -> list[dict]:
+    points = {pid: 0 for pid in game["players"]}
+    for rnd in played_rounds(game):
+        for pid, result in round_results(game, rnd).items():
+            if result == "right":
+                points[pid] += 1
+    board = [{"id": pid, "name": p["name"], "points": points[pid]}
+             for pid, p in game["players"].items()]
+    return sorted(board, key=lambda s: (-s["points"], s["name"].casefold()))
+
+
+def group_score(game: dict) -> dict:
+    picked = [r for r in played_rounds(game) if r["group_pick"] is not None]
+    return {"right": sum(1 for r in picked if r["group_pick"] in r["owners"]),
+            "played": len(picked)}
+
+
+def name_choices(game: dict, player_id: str | None) -> list[dict]:
+    """Every player but the asker, alphabetical. Never depends on the round,
+    so an owner's list looks the same as everyone else's."""
+    return sorted(({"id": pid, "name": p["name"]}
+                   for pid, p in game["players"].items() if pid != player_id),
+                  key=lambda c: c["name"].casefold())
+
+
+def joined_ids(game: dict) -> list[str]:
+    """Players held by a phone, plus the host's own, still in the roster."""
+    held = list(((game.get("guest") or {}).get("devices") or {}).values())
+    if game.get("host_player"):
+        held.append(game["host_player"])
+    seen: list[str] = []
+    for pid in held:
+        if pid in game["players"] and pid not in seen:
+            seen.append(pid)
+    return seen
+
+
+def guessed_count(game: dict) -> dict:
+    ids = joined_ids(game)
+    rnd = current_round(game)
+    guesses = rnd["guesses"] if rnd else {}
+    return {"guessed": sum(1 for pid in ids if pid in guesses), "of": len(ids)}
