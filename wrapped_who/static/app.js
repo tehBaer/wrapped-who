@@ -12,7 +12,9 @@ let inflight = false; // one poll fetch at a time
 let polling = 0;
 let lastHtml = null;  // what #app shows; an identical render is skipped
 let guestsOpen = false; // the Guests panel on own-phones round and reveal screens
-let songCount = 10;     // songs per friend in Add a friend; kept for the next friend
+let restartArmed = false; // Restart mid-game takes two taps; the first arms it for 4 s
+let restartTimer = 0;
+const SONG_STEPS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 40, 50, 75, 100];
 
 // The poll gives up after 8 s, so a hung one can't freeze the screen. Actions
 // may legitimately take longer (Spotify calls are paced to 12 a minute and
@@ -23,6 +25,22 @@ const ACTION_TIMEOUT_MS = 150000;
 
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// How many songs from the top of each list the next game uses. A select, not
+// a number box: no keyboard on a phone, and a poll's re-render can't eat typing.
+function songsPicker(g, dis) {
+  const n = g.songs_each || 10;
+  const steps = SONG_STEPS.includes(n) ? SONG_STEPS : [...SONG_STEPS, n].sort((a, b) => a - b);
+  const most = Math.max(0, ...Object.values(g.players).map((p) => (p.tracks || []).length));
+  return `<label class="muted" for="songs-each">Songs from each list</label>
+    <select id="songs-each" ${dis}>${steps.map((k) =>
+      `<option value="${k}"${k === n ? " selected" : ""}>${k}</option>`).join("")}</select>
+    <p class="muted">From the top of each list${most && most < n ? ` — the longest has ${most}` : ""}.</p>`;
+}
+
+function restartButton(isBusy, ui) {
+  return `<button class="small" data-action="restart" ${isBusy ? "disabled" : ""}>${ui.restartArmed ? "Tap again to restart" : "Restart"}</button>`;
 }
 
 function fmtClock(seconds) {
@@ -161,13 +179,12 @@ function setupHtml(st, isBusy) {
   const add = `<div class="card"><h2>Add a friend</h2>
     <input type="text" id="friend-name" placeholder="Their name" autocomplete="off">
     <textarea id="friend-text" rows="5" placeholder="Paste the link of your copy of their playlist — or their songs, one per line (links or titles)"></textarea>
-    <label class="muted" for="friend-count">Songs each (from the top)</label>
-    <input type="number" id="friend-count" min="1" max="100" step="1" inputmode="numeric" value="${songCount}">
     <button class="primary" data-action="add" ${isBusy ? "disabled" : ""}>Add their songs</button>
-    <p class="muted">Links are exact. Titles are searched, about a call each — a minute per friend.</p>${summary}</div>`;
+    <p class="muted">A playlist link keeps the whole list; "Songs from each list" below picks how many play. Titles are searched, about a call each.</p>${summary}</div>`;
   const ready = ids.filter((u) => g.players[u].tracks.length).length >= 2 && !isBusy;
   // Two ways to play: one screen starts now; own phones opens the lobby first.
   const start = `<div class="card"><h2>Start game</h2>
+    ${songsPicker(g, isBusy ? "disabled" : "")}
     <button class="primary huge" data-action="start" data-mode="one_screen" ${ready ? "" : "disabled"}>One screen</button>
     <p class="muted">Everyone looks at this phone; you tap the name the room agrees on.</p>
     <button class="primary huge" data-action="lobby" ${ready ? "" : "disabled"}>Own phones</button>
@@ -197,12 +214,15 @@ function lobbyHtml(st, isBusy) {
       ${phone ? `<button class="small" data-action="free" data-id="${esc(c.id)}" ${dis}>Free</button>` : ""}
       ${p.joined ? `<button class="small" data-action="remove" data-uid="${esc(c.id)}" ${dis}>Remove</button>` : ""}</div>`;
   }).join("");
-  const people = `<div class="card"><h2>Players</h2><div class="roster">${rows}</div></div>`;
+  const freeAll = held.length ? `<button data-action="free-all" ${dis}>Free all names</button>
+    <p class="muted">Every phone goes back to "Who are you?" and picks again.</p>` : "";
+  const people = `<div class="card"><h2>Players</h2><div class="roster">${rows}</div>${freeAll}</div>`;
   const mine = byName(g, Object.keys(g.players).filter((id) => !held.includes(id))).map((c) =>
     `<button data-action="me" data-id="${esc(c.id)}" aria-pressed="${c.id === g.host_player ? "true" : "false"}" ${dis}>${esc(c.name)}</button>`).join("");
   const me = `<div class="card"><h2>I am:</h2>${mine}
     <p class="muted">Pick yourself to guess from this phone too.</p></div>`;
   return `${join}${people}${me}
+    <div class="card">${songsPicker(g, dis)}</div>
     <button class="primary huge" data-action="start" data-mode="own_phones" ${dis}>Play</button>
     <button data-action="start" data-mode="one_screen" ${dis}>One screen instead</button>
     <p class="muted">Ends the guest link and starts the music.</p>
@@ -235,7 +255,7 @@ function guestsPanel(st, isBusy, ui) {
   const rows = held.map((c) => `<div class="player"><span>${esc(c.name)}</span><span class="muted">on a phone</span>
       <button class="small" data-action="free" data-id="${esc(c.id)}" ${dis}>Free</button></div>`).join("");
   return `<div class="card"><h2>Guests</h2>${link}
-    ${rows ? `<div class="roster">${rows}</div>` : `<p class="muted">No phones have joined yet.</p>`}
+    ${rows ? `<div class="roster">${rows}</div><button data-action="free-all" ${dis}>Free all names</button>` : `<p class="muted">No phones have joined yet.</p>`}
     <p class="muted">Free a name when someone switches phones; they join again from the link.</p></div>${toggle}`;
 }
 
@@ -297,7 +317,8 @@ function roundHtml(st, isBusy, ui) {
     <div id="timer">${fmtClock(elapsed)}</div>
     ${names}${reveal}
     <div class="row"><button class="small" data-action="skip" ${isBusy ? "disabled" : ""}>Skip</button>
-    <button class="small" data-action="pause" ${isBusy ? "disabled" : ""}>Pause</button></div>
+    <button class="small" data-action="pause" ${isBusy ? "disabled" : ""}>Pause</button>
+    ${restartButton(isBusy, ui)}</div>
   </div>${panel}`;
 }
 
@@ -329,6 +350,7 @@ function revealHtml(st, isBusy, ui) {
     <div><div class="title">${esc(t.title)}</div><div class="muted">${esc(t.artists.join(", "))}</div></div>
     ${verdict}${after}
     <button class="primary huge" data-action="next" ${isBusy ? "disabled" : ""}>${g.cursor + 1 >= g.rounds.length ? "Finish" : "Next"}</button>
+    <div class="row">${restartButton(isBusy, ui)}</div>
   </div>${panel}`;
 }
 
@@ -351,12 +373,14 @@ function doneHtml(st, isBusy) {
     : oneScreen(g) && st.group_score ? `<div class="card"><h2>${rightOf(st.group_score)}</h2></div>` : "";
   return `${score}<div class="card"><h2>That was everyone</h2>${groups}${skippedHtml}</div>
     <button class="primary huge" data-action="again" ${isBusy ? "disabled" : ""}>Play again</button>
+    <button data-action="restart" data-now="1" ${isBusy ? "disabled" : ""}>${ownPhones(g) ? "Back to the lobby" : "Back to setup"}</button>
+    <p class="muted">To change the songs or who plays before the next game.</p>
     <button data-action="new" ${isBusy ? "disabled" : ""}>New game</button>`;
 }
 
 // ui: {guestsOpen}; defaults to the module state.
 function screenHtml(st, isBusy, ui) {
-  ui = ui || { guestsOpen };
+  ui = ui || { guestsOpen, restartArmed };
   const screen = screenFor(st);
   const body = { login: loginHtml, setup: setupHtml, lobby: lobbyHtml, round: roundHtml, reveal: revealHtml, done: doneHtml }[screen](st, isBusy, ui);
   const banner = st.banner ? `<div class="banner">${esc(st.banner)}</div>` : "";
@@ -381,6 +405,10 @@ function sameScreen(a, b) {
 function render() {
   if (!state) return;
   syncPolling();
+  // An open songs picker would close under a re-render (a guest joining);
+  // its change blurs it, and the next poll paints what was held back.
+  const picking = document.activeElement && document.activeElement.id === "songs-each";
+  if (picking) return;
   const html = screenHtml(state, busy);
   if (!sameScreen(html, lastHtml)) paint(html);
   clearInterval(tick);
@@ -543,9 +571,7 @@ const actions = {
     const text = (document.getElementById("friend-text") || {}).value || "";
     if (!name) { toast = "Whose songs are these? Type their name."; render(); return; }
     if (!text.trim()) { toast = "Paste their songs first."; render(); return; }
-    const asked = parseInt((document.getElementById("friend-count") || {}).value, 10);
-    songCount = Math.max(1, Math.min(100, Number.isFinite(asked) ? asked : 10));
-    const r = await api("POST", "/api/players/add", { name, text, limit: songCount });
+    const r = await api("POST", "/api/players/add", { name, text });
     if (r) {
       // Added: clear the box for the next friend. (On failure the fields
       // survive the re-render — ten typed lines are not lost to a 429.)
@@ -577,6 +603,16 @@ const actions = {
   retry: () => api("POST", "/api/game/retry"),
   pause: () => api("POST", "/api/game/pause"),
   again: () => api("POST", "/api/game/again"),
+  "free-all": () => api("DELETE", "/api/game/devices"),
+  restart: (btn) => {
+    // Mid-game a stray tap would throw the scores away: the first tap arms it.
+    if (btn.dataset.now || restartArmed) {
+      restartArmed = false; clearTimeout(restartTimer);
+      return api("POST", "/api/game/restart");
+    }
+    restartArmed = true; render();
+    restartTimer = setTimeout(() => { restartArmed = false; render(); }, 4000);
+  },
   new: () => api("POST", "/api/game/new"),
 };
 
@@ -591,6 +627,9 @@ document.addEventListener("change", (ev) => {
   const input = ev.target;
   if (input && input.dataset && input.dataset.rename) {
     api("PATCH", `/api/players/${encodeURIComponent(input.dataset.rename)}`, { name: input.value });
+  } else if (input && input.id === "songs-each") {
+    if (input.blur) input.blur();
+    api("POST", "/api/game/songs", { songs_each: Number(input.value) });
   }
 });
 

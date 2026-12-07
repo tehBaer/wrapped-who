@@ -13,10 +13,13 @@ screen or on their own phones.
    Rename anyone whose Spotify name is cryptic.
    Or skip the shared playlist: **Add a friend** with the link of a
    playlist *you* own — e.g. their Your Top Songs 2026 duplicated into your
-   account — and the game takes its first 10 songs (change "Songs each", up to 100). Spotify won't let the
+   account — and the whole list is kept. Spotify won't let the
    app read other people's playlists, so paste your copy, not theirs. Song
    links or titles, one per line, work too.
-4. **Start game** — pick a mode:
+4. **Songs from each list** (on the Start card and in the lobby, 10 by
+   default): how many songs from the top of each list the next game plays.
+   Pasted titles are only searched up to that number.
+5. **Start game** — pick a mode:
    - **One screen**: a song plays on your active Spotify device. Everyone
      looks at your phone (or a TV), agrees on a name, and you tap it. The
      tap shows the answer: "Right!" or "It was …", and a group score
@@ -44,6 +47,11 @@ screen or on their own phones.
   in any case 12 hours after it was made.
   The host page then says so and offers **New link**.
 - **Play again** keeps the players and resets the scores.
+- **Restart** (under each round; tap twice) throws the run away: scores
+  gone, back to the lobby with the phones still joined, music paused. On
+  the end screen, **Back to the lobby** does the same in one tap.
+- **Free all names** (in the lobby and under **Guests**) sends every phone
+  back to "Who are you?", so everyone picks again.
 
 ## Run
 

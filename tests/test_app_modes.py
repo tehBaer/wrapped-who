@@ -450,3 +450,126 @@ def test_main_config_hides_server_header_and_access_log(monkeypatch):
     cfg = appmod._config()
     assert cfg.app is appmod.root
     assert cfg.server_header is False and cfg.access_log is False
+
+
+# ---- restart, free all, songs each (2026-12-07) -----------------------------
+
+
+def test_free_all_names(client):
+    c, _ = client
+    c.post("/api/game/lobby"); _phone("u1", "c1"); _phone("u2", "c2")
+    c.post("/api/game/me", json={"player_id": "host"})
+    s = c.delete("/api/game/devices").json()
+    assert s["game"]["guest"]["devices"] == []
+    assert appmod.store.game()["guest"]["devices"] == {}
+    assert s["game"]["host_player"] == "host"              # the host's own name isn't a phone
+
+
+def test_restart_own_phones_goes_back_to_lobby_scores_gone_music_paused(client):
+    c, fake = client
+    c.post("/api/game/lobby"); _phone("u1", "c1")
+    link = c.post("/api/game/start", json={"mode": "own_phones"}).json()["guest_link"]
+    g0 = appmod.store.game()                       # a right guess, so there is a score to lose
+    rnd = g0["rounds"][0]
+    guesser = next(p for p in ("u1", "u2", "host") if p not in rnd["owners"])
+    rnd["guesses"][guesser] = rnd["owners"][0]
+    appmod.store.save_game(g0)
+    c.post("/api/game/reveal")
+    assert any(x["points"] for x in c.get("/api/state").json()["scores"])
+    c.post("/api/game/next")
+    fake.calls.clear()
+    s = c.post("/api/game/restart").json()
+    g = s["game"]
+    assert g["lobby"] is True and g["rounds"] == [] and g["cursor"] == 0
+    assert g["started_at"] is None and g["revealed"] is False
+    assert s["guest_link"] == link and g["guest"]["devices"] == ["u1"]   # phones stay joined
+    assert all(x["points"] == 0 for x in s["scores"])
+    assert ("pause",) in fake.calls and plays(fake) == []
+
+
+def test_restart_one_screen_goes_back_to_setup(client):
+    c, fake = client
+    c.post("/api/game/start", json={"mode": "one_screen"})
+    g = c.post("/api/game/restart").json()["game"]
+    assert g["lobby"] is False and g["rounds"] == [] and ("pause",) in fake.calls
+
+
+def test_restart_pauses_even_when_the_last_play_failed(client):
+    from wrapped_who.spotify import SpotifyError
+    c, fake = client
+    fake.play_error = SpotifyError(404, "No active device found")
+    c.post("/api/game/start", json={"mode": "one_screen"})        # started_at stays None
+    fake.calls.clear()
+    c.post("/api/game/restart")
+    assert ("pause",) in fake.calls
+
+
+def test_restart_from_done_needs_no_pause_and_works_without_sign_in(client):
+    c, fake = client
+    c.post("/api/game/start", json={"mode": "one_screen"})
+    c.post("/api/game/next"); c.post("/api/game/next")              # done
+    fake._authed = False
+    fake.calls.clear()
+    r = c.post("/api/game/restart")
+    assert r.status_code == 200 and r.json()["game"]["rounds"] == [] and fake.calls == []
+
+
+def test_restart_survives_a_lapsed_sign_in_on_pause(client):
+    from wrapped_who.spotify import AuthNeeded
+    c, fake = client
+    c.post("/api/game/start", json={"mode": "one_screen"})
+    fake.pause_error = AuthNeeded("sign in again")
+    r = c.post("/api/game/restart")
+    assert r.status_code == 200 and r.json()["game"]["rounds"] == []
+
+
+def test_restart_with_no_game_is_refused(client):
+    c, _ = client
+    assert c.post("/api/game/restart").status_code == 409
+
+
+def test_restart_survives_a_failed_pause(client):
+    from wrapped_who.spotify import SpotifyError
+    c, fake = client
+    c.post("/api/game/start", json={"mode": "one_screen"})
+    fake.pause_error = SpotifyError(404, "no active device")
+    r = c.post("/api/game/restart")
+    assert r.status_code == 200 and r.json()["game"]["rounds"] == []
+
+
+def test_free_all_drops_open_guesses_keeps_names(client):
+    c, _ = client
+    c.post("/api/game/lobby")
+    g0 = appmod.store.game()
+    g0["players"]["paste:jacobi"] = {"name": "Jacobi", "tracks": [], "joined": True}
+    appmod.store.save_game(g0)
+    _phone("u1", "c1"); _phone("paste:jacobi", "c2")
+    c.post("/api/game/start", json={"mode": "own_phones"})
+    g0 = appmod.store.game()
+    g0["rounds"][0]["guesses"] = {"u1": "u2", "paste:jacobi": "u2", "host": "u2"}
+    appmod.store.save_game(g0)
+    c.delete("/api/game/devices")
+    g1 = appmod.store.game()
+    assert g1["guest"]["devices"] == {}
+    assert "paste:jacobi" in g1["players"]                           # still on the list to pick again
+    assert g1["rounds"][0]["guesses"] == {"host": "u2"}               # freed phones' open guesses go
+
+
+def test_songs_each_is_stored_and_bounded(client):
+    c, _ = client
+    assert appmod.store.game()["songs_each"] == 10
+    assert c.post("/api/game/songs", json={"songs_each": 3}).json()["game"]["songs_each"] == 3
+    assert c.post("/api/game/songs", json={"songs_each": 0}).status_code == 400
+    assert c.post("/api/game/songs", json={"songs_each": 101}).status_code == 400
+
+
+def test_songs_each_caps_each_players_rounds(client):
+    c, _ = client
+    g = appmod.store.game()
+    mk = lambda tid: {"id": tid, "uri": f"spotify:track:{tid}", "title": tid, "artists": [], "cover": None}
+    g["players"] = {"a": {"name": "A", "tracks": [mk(f"a{i}") for i in range(6)]},
+                    "b": {"name": "B", "tracks": [mk(f"b{i}") for i in range(2)]}}
+    appmod.store.save_game(g)
+    c.post("/api/game/songs", json={"songs_each": 4})
+    rounds = c.post("/api/game/start", json={"mode": "one_screen"}).json()["game"]["rounds"]
+    assert sorted(r["track_id"] for r in rounds) == ["a0", "a1", "a2", "a3", "b0", "b1"]

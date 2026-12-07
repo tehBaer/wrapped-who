@@ -107,8 +107,11 @@ def group_items(entries: list[dict], names: dict[str, str],
     return players, skipped
 
 
-def build_rounds(players: dict, rng) -> list[dict]:
+def build_rounds(players: dict, rng, per_player: int | None = None) -> list[dict]:
     """Distinct tracks across all players, owners collected, order shuffled.
+
+    `per_player` takes only the top N of each list; a song owns a round for
+    a player only if it is in that player's top N.
 
     A song in two friends' lists is one round with two owners — the reveal
     names both. `rng` is injected (random.SystemRandom in the app) so a test
@@ -117,7 +120,7 @@ def build_rounds(players: dict, rng) -> list[dict]:
     owners: dict[str, list[str]] = {}
     order: list[str] = []
     for user_id, player in players.items():
-        for track in player["tracks"]:
+        for track in player["tracks"][:per_player]:
             if track["id"] not in owners:
                 owners[track["id"]] = []
                 order.append(track["id"])

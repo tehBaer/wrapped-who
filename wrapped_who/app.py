@@ -307,10 +307,16 @@ def player_rename(user_id: str, body: PlayerRename):
 
 
 def _free_name(game: dict, player_id: str) -> None:
-    """Drop every phone holding `player_id`; that phone sees the join screen."""
+    """Drop every phone holding `player_id`; that phone sees the join screen.
+    Its guess on the open round goes, so whoever takes the name next doesn't
+    inherit it. The player stays, songs or not: they pick it again, or the
+    host removes it."""
     guest = game.get("guest")
-    if guest:
+    if guest and player_id in guest["devices"].values():
         guest["devices"] = {c: pid for c, pid in guest["devices"].items() if pid != player_id}
+        rnd = g.current_round(game)
+        if rnd is not None and not game["revealed"]:
+            rnd.setdefault("guesses", {}).pop(player_id, None)
 
 
 @app.delete("/api/players/{user_id}")
@@ -368,7 +374,7 @@ copier = copy_playlist_ids  # tests swap in a fake
 class PlayerAdd(BaseModel):
     name: str
     text: str
-    limit: int = 10
+    limit: int | None = None   # a cap on the whole list; None: see player_add
 
 
 @app.post("/api/players/add")
@@ -390,7 +396,12 @@ def player_add(body: PlayerAdd):
     only_playlist = bool(parsed["playlists"]) and not parsed["tracks"] and not parsed["queries"]
     if not parsed["tracks"] and not parsed["queries"] and not only_playlist:
         raise HTTPException(400, "paste their songs first — one per line")
-    limit = max(1, min(body.limit, 100))
+    # Playlists and track links cost the same whatever their length, so the
+    # whole list (up to 100) is kept and "songs each" picks from its top at
+    # Play. Titles cost a search each: they stop at the game's songs each.
+    limit = max(1, min(body.limit, 100)) if body.limit is not None else 100
+    with GAME_LOCK:
+        title_cap = min(limit, store.game().get("songs_each") or 10)
     found: list[dict] = []
     seen: set[str] = set()
     unmatched: list[str] = []
@@ -423,7 +434,7 @@ def player_add(body: PlayerAdd):
         for raw in sp.tracks_by_ids(parsed["tracks"][:limit]):
             keep(raw)
     for query in parsed["queries"]:
-        if len(found) >= limit:
+        if len(found) >= title_cap:
             break
         hit = sp.search_track(query)
         if hit:
@@ -469,7 +480,8 @@ def _players_with_songs(game: dict) -> dict:
 
 def _new_rounds(game: dict) -> None:
     """Fresh rounds (empty guesses, no group pick) from every player with songs."""
-    game["rounds"] = g.build_rounds(_players_with_songs(game), _rng)
+    game["rounds"] = g.build_rounds(_players_with_songs(game), _rng,
+                                    per_player=game.get("songs_each") or 10)
     game.update({"cursor": 0, "revealed": False, "started_at": None, "lobby": False})
 
 
@@ -653,6 +665,57 @@ def game_pick(body: GroupPick):
             g.set_group_pick(game, body.pick)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
+        store.save_game(game)
+    return _state()
+
+
+class SongsEach(BaseModel):
+    songs_each: int
+
+
+@game_api.post("/songs")
+def game_songs(body: SongsEach):
+    """How many songs from the top of each list the next game uses."""
+    if not 1 <= body.songs_each <= 100:
+        raise HTTPException(400, "songs each must be 1 to 100")
+    with GAME_LOCK:
+        game = store.game()
+        game["songs_each"] = body.songs_each
+        store.save_game(game)
+    return _state()
+
+
+@game_api.post("/restart")
+def game_restart():
+    """Throw the run away: rounds and scores gone, back to the lobby (own
+    phones, phones stay joined) or the setup (one screen). Nothing plays.
+    Needs no sign-in: it must work even if Spotify's has lapsed."""
+    with GAME_LOCK:
+        game = store.game()
+        if not game["rounds"] and not game.get("lobby"):
+            raise HTTPException(409, "no game to restart")
+        # Pause even if the last play failed: the song before may still run.
+        was_playing = bool(game["rounds"]) and not g.is_done(game)
+        own = game.get("mode") == "own_phones"
+        game.update({"rounds": [], "cursor": 0, "revealed": False, "started_at": None, "lobby": own})
+        if own:
+            _ensure_guest(game)
+        store.save_game(game)
+    if was_playing:
+        try:
+            sp.pause()
+        except (SpotifyError, Cooldown, AuthNeeded) as exc:
+            log.info("pause on restart failed (harmless): %s", exc)
+    return _state()
+
+
+@game_api.delete("/devices")
+def game_free_all():
+    """Free every name held by a phone: each phone gets the join screen."""
+    with GAME_LOCK:
+        game = store.game()
+        for pid in sorted(set(((game.get("guest") or {}).get("devices") or {}).values())):
+            _free_name(game, pid)
         store.save_game(game)
     return _state()
 

@@ -40,6 +40,7 @@ EMPTY_GAME: dict = {
     "lobby": False,
     "guest": None,         # {"key", "last_activity", "devices": {cookie: player_id}}
     "host_player": None,
+    "songs_each": 10,      # songs from the top of each list a game uses (1–100)
 }
 
 

@@ -13,7 +13,7 @@ h1 { font-size: 1.1rem; font-weight: 600; margin: 0; color: var(--muted); letter
 .muted { color: var(--muted); font-size: .9rem; }
 .error { color: var(--danger); font-size: .9rem; }
 .banner { background: #3a1a1c; color: #ffb4b7; border-radius: 10px; padding: .75rem 1rem; font-size: .95rem; }
-input[type=text], input[type=number] { width: 100%; font: inherit; padding: .8rem .9rem; border-radius: 10px;
+input[type=text], input[type=number], select { width: 100%; font: inherit; padding: .8rem .9rem; border-radius: 10px;
   border: 1px solid var(--line); background: #141414; color: var(--fg); }
 button { font: inherit; font-weight: 600; min-height: 56px; padding: 0 1.25rem; border: 0;
   border-radius: 999px; background: #2a2a2a; color: var(--fg); width: 100%; }

@@ -239,3 +239,14 @@ def test_joined_ids_dedupes_and_drops_deleted_players():
     game["guest"]["devices"] = {"c1": "a", "c2": "a", "c3": "gone"}
     game["host_player"] = "a"
     assert joined_ids(game) == ["a"]
+
+
+def test_build_rounds_takes_each_players_top_n_only():
+    players = {
+        "u1": {"name": "A", "tracks": [g.track_from_item(item(t)) for t in ("t1", "t2", "t3")]},
+        "u2": {"name": "B", "tracks": [g.track_from_item(item(t)) for t in ("t4", "t1")]},
+    }
+    rounds = g.build_rounds(players, random.Random(1), per_player=1)
+    assert sorted(r["track_id"] for r in rounds) == ["t1", "t4"]
+    # t1 is A's #1 but B's #2: with one song each, only A owns that round.
+    assert next(r for r in rounds if r["track_id"] == "t1")["owners"] == ["u1"]

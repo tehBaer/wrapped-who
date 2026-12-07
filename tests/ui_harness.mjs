@@ -260,9 +260,10 @@ check("O2 own phones: someone who left the game", o2.includes("someone who left 
 // T: fetch timeouts, with a fetch that never answers and fake timers.
 function bootHost() {
   const app = { innerHTML: "" };
-  const calls = [], timeouts = [];
+  const calls = [], timeouts = [], listeners = {};
   const lc = {
-    document: { getElementById: (id) => (id === "app" ? app : null), addEventListener() {},
+    document: { getElementById: (id) => (id === "app" ? app : null),
+      addEventListener(type, f) { (listeners[type] ||= []).push(f); },
       visibilityState: "visible", activeElement: null },
     window: { addEventListener() {}, location: { href: "" } },
     navigator: {},
@@ -276,7 +277,7 @@ function bootHost() {
   vm.runInContext(src, lc);
   const live = () => timeouts.filter((t) => t.live);
   const fire = () => { for (const t of live()) { t.live = false; t.f(); } };
-  return { lc, app, calls, live, fire };
+  return { lc, app, calls, live, fire, listeners };
 }
 const settle = () => new Promise((r) => setImmediate(r));
 {
@@ -330,22 +331,78 @@ const added = screenHtml({ ...base, game: roster, added: { name: "Kari <b>", key
 check("A3 added summary names, counts, lists misses, escaped", added.includes("Kari &lt;b&gt; · 9 found") && added.includes("not found: Voodoo Chile") && !added.includes("Kari <b>"));
 check("A4 no summary without an add", !setupA.includes("found"));
 check("A5 setup still ends with Start", setupA.lastIndexOf('data-action="start"') > setupA.lastIndexOf('data-action="add"'));
-check("A6 a Songs field, 10 by default, 1 to 100", /id="friend-count"[^>]*type="number"|type="number"[^>]*id="friend-count"/.test(setupA)
-  && /id="friend-count"[^>]*value="10"/.test(setupA) && /id="friend-count"[^>]*min="1"/.test(setupA) && /id="friend-count"[^>]*max="100"/.test(setupA));
+check("A6 setup: a songs-each picker showing the game's number, 1 to 100",
+  /<select id="songs-each"/.test(setupA) && /value="10" selected/.test(setupA)
+  && setupA.includes('value="1"') && setupA.includes('value="100"')
+  && /value="15" selected/.test(screenHtml({ ...base, game: { ...roster, songs_each: 15 } }, false))
+  && !setupA.includes('id="friend-count"'));
 {
-  // The chosen count goes to the server as limit, and stays for the next friend.
   const t = bootHost();
-  const fields = { "friend-name": { value: "Kari" }, "friend-text": { value: "spotify:playlist:p1" }, "friend-count": { value: "25" } };
+  const fields = { "friend-name": { value: "Kari" }, "friend-text": { value: "spotify:playlist:p1" } };
   t.lc.document.getElementById = (id) => (id === "app" ? t.app : fields[id] || null);
-  const p = vm.runInContext("actions.add()", t.lc); await settle();
-  const sent = JSON.parse(t.calls[0].opts.body);
-  check("A7 Add sends the chosen count as limit", sent.limit === 25 && sent.name === "Kari");
-  t.calls[0].resolve({ ok: true, status: 200, json: async () => ({ ...base, game: roster }) }); await p; await settle();
-  check("A7 the count stays for the next friend", /id="friend-count"[^>]*value="25"/.test(t.app.innerHTML));
-  fields["friend-name"].value = "Ola"; fields["friend-text"].value = "spotify:playlist:p2";
-  fields["friend-count"].value = "500";
   vm.runInContext("actions.add()", t.lc); await settle();
-  check("A8 a count past 100 is sent as 100", JSON.parse(t.calls[1].opts.body).limit === 100);
+  const sent = JSON.parse(t.calls[0].opts.body);
+  check("A7 Add sends name and text, no per-friend limit", sent.name === "Kari" && !("limit" in sent));
+}
+{
+  // Changing the picker posts the new number; nothing else does.
+  const t = bootHost();
+  t.listeners.change[0]({ target: { id: "songs-each", value: "25", dataset: {} } }); await settle();
+  const c = t.calls.find((x) => x.url === "/api/game/songs");
+  check("A8 the picker posts songs_each", c && JSON.parse(c.opts.body).songs_each === 25);
+}
+
+{
+  // An open songs picker is not repainted under the host's finger; once it
+  // has lost focus, the held-back state paints.
+  const t = bootHost();
+  vm.runInContext("state = " + JSON.stringify(lobbySt), t.lc);
+  t.lc.document.activeElement = { id: "songs-each" };
+  vm.runInContext("render()", t.lc);
+  check("A9 no repaint while the songs picker is open", t.app.innerHTML === "");
+  t.lc.document.activeElement = null;
+  vm.runInContext("render()", t.lc);
+  check("A9 it paints once the picker is closed", t.app.innerHTML.includes('id="songs-each"'));
+}
+
+// R: restart, free all names (2026-12-07)
+{
+  const roundSt = { ...base, game: { ...running, host_player: "host" }, guessed: { guessed: 0, of: 2 } };
+  const r1 = screenHtml(roundSt, false, { guestsOpen: false, restartArmed: false });
+  check("R1 round: a Restart button", r1.includes('data-action="restart"') && r1.includes(">Restart<"));
+  const r2 = screenHtml(roundSt, false, { guestsOpen: false, restartArmed: true });
+  check("R1 armed: it asks for a second tap", r2.includes("Tap again to restart"));
+  const rev = screenHtml({ ...roundSt, game: { ...roundSt.game, revealed: true }, results: [], scores: [] }, false,
+    { guestsOpen: false, restartArmed: false });
+  check("R2 reveal: a Restart button", rev.includes('data-action="restart"'));
+  const done = screenHtml({ ...roundSt, game: { ...roundSt.game, cursor: 2 }, scores: [] }, false);
+  check("R3 done: back to the lobby in one tap", /data-action="restart" data-now="1"[^>]*>Back to the lobby/.test(done));
+
+  const t = bootHost();
+  vm.runInContext("actions.restart({ dataset: {} })", t.lc); await settle();
+  check("R4 the first tap mid-game sends nothing", t.calls.length === 0 && vm.runInContext("restartArmed", t.lc) === true);
+  vm.runInContext("actions.restart({ dataset: {} })", t.lc); await settle();
+  check("R4 the second tap restarts", t.calls.length === 1 && t.calls[0].url === "/api/game/restart"
+    && t.calls[0].opts.method === "POST" && vm.runInContext("restartArmed", t.lc) === false);
+  const u = bootHost();
+  vm.runInContext("actions.restart({ dataset: {} })", u.lc); u.fire(); await settle();
+  check("R5 an armed Restart disarms on its own", vm.runInContext("restartArmed", u.lc) === false && u.calls.length === 0);
+  const v = bootHost();
+  vm.runInContext('actions.restart({ dataset: { now: "1" } })', v.lc); await settle();
+  check("R6 done's button restarts in one tap", v.calls.length === 1 && v.calls[0].url === "/api/game/restart");
+
+  const lob = screenHtml(lobbySt, false);                       // u1 is on a phone
+  check("R7 lobby: Free all names when a phone holds one", lob.includes('data-action="free-all"'));
+  check("R7 lobby: no Free all when no phone holds a name", !screenHtml({ ...lobbySt, game: { ...lobbyGame, guest: { ...lobbyGame.guest, devices: [] } } }, false)
+    .includes('data-action="free-all"'));
+  check("R7 lobby: the songs picker sits before Play", lob.indexOf('id="songs-each"') > 0
+    && lob.indexOf('id="songs-each"') < lob.indexOf('data-mode="own_phones"'));
+  const panel = screenHtml({ ...roundSt, game: { ...roundSt.game, guest: { devices: ["u1"] } }, guest_link: link }, false,
+    { guestsOpen: true, restartArmed: false });
+  check("R8 Guests panel: Free all names", panel.includes('data-action="free-all"'));
+  const w = bootHost();
+  vm.runInContext("actions['free-all']()", w.lc); await settle();
+  check("R9 Free all sends DELETE /api/game/devices", w.calls[0].url === "/api/game/devices" && w.calls[0].opts.method === "DELETE");
 }
 
 // C: css — every button rule's touch target is at least 56px tall (Skip and

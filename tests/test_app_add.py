@@ -105,8 +105,10 @@ def test_own_playlist_link_gives_its_first_songs_in_order(client):
     r = c.post("/api/players/add", json={"name": "Kari", "text": f"https://open.spotify.com/playlist/{PL}?si=x"})
     assert r.status_code == 200
     tracks = appmod.store.game()["players"]["paste:kari"]["tracks"]
-    assert [t["title"] for t in tracks] == [f"Song {n}" for n in range(1, 11)]   # top 10, ranked order
-    assert r.json()["added"]["found"] == 10
+    # The whole list is kept (one call either way), in ranked order; how many
+    # of them a game uses is the game's "songs each", set before Play.
+    assert [t["title"] for t in tracks] == [f"Song {n}" for n in range(1, 13)]
+    assert r.json()["added"]["found"] == 12
     assert fake.calls == [("playlist_items", PL)]
 
 
@@ -153,3 +155,11 @@ def test_nothing_found_adds_no_player(client):
     assert r.status_code == 400
     assert "found" in r.json()["detail"]
     assert "paste:kari" not in appmod.store.game()["players"]
+
+
+def test_titles_are_searched_only_up_to_the_games_songs_each(client):
+    c, fake = client
+    c.post("/api/game/songs", json={"songs_each": 1})
+    r = c.post("/api/players/add", json={"name": "Ola", "text": "Roundabout Yes\nClose to the Edge"})
+    assert [t["id"] for t in r.json()["game"]["players"]["paste:ola"]["tracks"]] == [A]
+    assert fake.calls == [("search_track", "Roundabout Yes")]
