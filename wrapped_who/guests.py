@@ -1,7 +1,9 @@
 """The guest key: a short-lived link that lets friends join from their phones.
 
 Pure functions over the game dict. The key lives while the host is active and
-ends after KEY_IDLE_SECONDS without activity. Never imports app.py.
+ends after KEY_IDLE_SECONDS without activity, and in any case KEY_MAX_AGE_SECONDS
+after it was made: activity (a join from anyone holding the link) cannot keep
+it alive for ever. Never imports app.py.
 """
 
 from __future__ import annotations
@@ -11,21 +13,34 @@ import secrets
 from . import game as g
 
 KEY_IDLE_SECONDS = 3 * 3600
-MAX_PHONES = 20
+KEY_MAX_AGE_SECONDS = 12 * 3600
+MAX_PHONES = 20                  # phones holding a name, and players the guest page made
+JOINED = "joined"                # set on players the guest page created ("I'm not on the list")
 
 
 def new_guest(now: float) -> dict:
-    return {"key": secrets.token_urlsafe(16), "last_activity": now, "devices": {}}
+    return {"key": secrets.token_urlsafe(16), "created": now, "last_activity": now, "devices": {}}
+
+
+def _created(guest: dict) -> float:
+    """When the key was made. A guest stored before `created` existed counts
+    from its last activity (and `touch` pins that, see below)."""
+    return guest.get("created", guest["last_activity"])
 
 
 def guest_live(game: dict, now: float) -> bool:
     guest = game.get("guest")
-    return bool(guest) and now - guest["last_activity"] < KEY_IDLE_SECONDS
+    return (bool(guest) and now - guest["last_activity"] < KEY_IDLE_SECONDS
+            and now - _created(guest) < KEY_MAX_AGE_SECONDS)
 
 
 def touch(game: dict, now: float) -> None:
-    if game.get("guest"):
-        game["guest"]["last_activity"] = now
+    guest = game.get("guest")
+    if guest:
+        # An old guest without `created` gets one before activity moves on,
+        # so its ceiling is fixed from here and touching can't push it.
+        guest.setdefault("created", guest["last_activity"])
+        guest["last_activity"] = now
 
 
 def end_guest(game: dict) -> None:
@@ -61,7 +76,10 @@ def guest_view(game: dict, player_id: str | None, now: float) -> dict:
         choices = sorted(({"id": pid, "name": p["name"]} for pid, p in game["players"].items()
                           if pid not in held),
                          key=lambda c: c["name"].casefold())
-        return {"phase": "join", "choices": choices, "can_add": len(devices) < MAX_PHONES}
+        # Join refuses a typed name when either cap is reached; offer it only when it can work.
+        made = sum(1 for p in game["players"].values() if p.get(JOINED))
+        return {"phase": "join", "choices": choices,
+                "can_add": len(devices) < MAX_PHONES and made < MAX_PHONES}
     phase = _phase(game)
     rnd = g.current_round(game) if phase in ("round", "reveal") else None
     view = {

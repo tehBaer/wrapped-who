@@ -39,7 +39,8 @@ COOKIE_PATH = "/guess"          # the path the browser sees; never sent to sorti
 MAX_BODY = 1024
 RATE_LIMIT = 1200               # requests per address (a party shares one public IP: 20 phones x 30 polls)
 RATE_WINDOW = 60.0              # seconds
-JOINED = "joined"                # set on players the guest page created ("I'm not on the list")
+JOINED = guests.JOINED           # set on players the guest page created ("I'm not on the list")
+RATE_MAX_ADDRESSES = 4096       # the rate map forgets the least recently seen address beyond this
 _PAGE_FILES = {"": "guest.html", "guest.js": "guest.js", "style.css": "style.css"}
 
 # Sent with every guest response. The key is in the URL, so no Referer may
@@ -82,7 +83,7 @@ def _gate(key: str) -> bool:
 # ---- rate cap ---------------------------------------------------------------
 
 _rate_lock = threading.Lock()
-_rate: dict[str, collections.deque] = {}
+_rate: collections.OrderedDict[str, collections.deque] = collections.OrderedDict()
 
 
 def reset_rate_limit() -> None:
@@ -104,11 +105,16 @@ def _address(scope) -> str:
 
 
 def _over_rate(address: str, now: float) -> bool:
+    """O(1) amortised per request: the map is kept in order of last use, and
+    past RATE_MAX_ADDRESSES the least recently seen address is forgotten."""
     with _rate_lock:
-        if len(_rate) > 4096:          # drop addresses that have gone quiet
-            for addr in [a for a, q in _rate.items() if not q or now - q[-1] >= RATE_WINDOW]:
-                del _rate[addr]
-        stamps = _rate.setdefault(address, collections.deque(maxlen=RATE_LIMIT + 1))
+        stamps = _rate.get(address)
+        if stamps is None:
+            stamps = _rate[address] = collections.deque(maxlen=RATE_LIMIT + 1)
+            while len(_rate) > RATE_MAX_ADDRESSES:
+                _rate.popitem(last=False)
+        else:
+            _rate.move_to_end(address)
         while stamps and now - stamps[0] >= RATE_WINDOW:
             stamps.popleft()
         stamps.append(now)

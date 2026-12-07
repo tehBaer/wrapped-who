@@ -544,6 +544,20 @@ def game_lobby():
     return _state()
 
 
+@game_api.post("/back")
+def game_back():
+    """From the lobby back to setup, without starting the music. The guest
+    link (with its phones) and the host's own player stay, so a fix on the
+    setup screen and "Own phones" again bring the room back to the same link."""
+    with GAME_LOCK:
+        game = store.game()
+        if not game.get("lobby"):
+            raise HTTPException(409, "not in the lobby")
+        game["lobby"] = False
+        store.save_game(game)
+    return _state()
+
+
 @game_api.post("/start")
 def game_start(body: GameStart | None = None):
     # No body (the old page) is one screen.
@@ -690,6 +704,8 @@ def game_again():
     with GAME_LOCK:
         game = store.game()
         _new_rounds(game)
+        # A game saved before modes existed (mode None) has always played as one screen.
+        game["mode"] = game.get("mode") or "one_screen"
         need_device = not game.get("device_id")
         store.save_game(game)
     if need_device:
@@ -743,6 +759,14 @@ def _listen(host: str, port: int) -> socket.socket:
     return sock
 
 
+def _config() -> uvicorn.Config:
+    """No `server: uvicorn` header and no access log: the guest socket is on
+    the internet, and an access line would write the live guest key (it is in
+    every guest path) and visitors' addresses to the journal. The host socket
+    shares the process, so it loses its access lines too."""
+    return uvicorn.Config(root, server_header=False, access_log=False)
+
+
 def main() -> None:
     host_port = int(os.environ.get("WRAPPED_WHO_PORT", "8805"))
     if GUEST_PORT is not None and GUEST_PORT == host_port:
@@ -751,4 +775,4 @@ def main() -> None:
     if GUEST_PORT is not None:
         # Loopback only: Funnel's /guess mount is the one way in from outside.
         socks.append(_listen("127.0.0.1", GUEST_PORT))
-    uvicorn.Server(uvicorn.Config(root)).run(sockets=socks)
+    uvicorn.Server(_config()).run(sockets=socks)

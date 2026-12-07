@@ -462,3 +462,54 @@ def test_names_normalised_before_checks(game):
     assert appmod.store.game()["players"]["paste:kari"]["name"] == "Kari"
     # NFKC: full-width letters are the same name.
     assert _guest_client().post(f"/{key}/api/join", json={"new_name": "\uff2b\uff41\uff52\uff49"}).status_code == 409
+
+
+# ---- final review fixes ---------------------------------------------------------
+
+
+def test_join_cannot_keep_the_key_alive_past_12h(game, monkeypatch):
+    c, gc, key = game
+    start = appmod.store.game()["guest"]["created"]
+    t = [start]
+    monkeypatch.setattr(appmod, "_now", lambda: t[0])
+    for _ in range(11):
+        t[0] += 3600
+        assert gc.post(f"/{key}/api/join", json={"player_id": "u1"}).status_code == 200
+    t[0] = start + gs.KEY_MAX_AGE_SECONDS
+    r = gc.post(f"/{key}/api/join", json={"player_id": "u1"})
+    assert r.status_code == 404 and r.text == ""
+    assert gc.get(f"/{key}/api/state").status_code == 404
+
+
+def test_can_add_closes_when_guest_made_players_hit_the_cap(game, monkeypatch):
+    c, gc, key = game
+    monkeypatch.setattr(gs, "MAX_PHONES", 2)
+    a, b = _guest_client(), _guest_client()
+    a.post(f"/{key}/api/join", json={"new_name": "X"})
+    b.post(f"/{key}/api/join", json={"new_name": "Y"})
+    c.delete("/api/game/devices/paste:x")          # one phone left, two guest-made players
+    v = a.get(f"/{key}/api/state").json()
+    assert v["phase"] == "join" and v["can_add"] is False
+    assert a.post(f"/{key}/api/join", json={"new_name": "Z"}).status_code == 409
+
+
+def test_rate_map_is_bounded(game, monkeypatch):
+    c, gc, key = game
+    monkeypatch.setattr(guestmod, "RATE_MAX_ADDRESSES", 50)
+    for i in range(200):
+        gc.get(f"/{key}/api/state", headers={"x-forwarded-for": f"9.9.{i // 250}.{i % 250}"})
+        assert len(guestmod._rate) <= 50
+    # The newest addresses are the ones kept.
+    assert "9.9.0.199" in guestmod._rate and "9.9.0.0" not in guestmod._rate
+
+
+def test_rate_map_keeps_an_active_address_over_quiet_ones(game, monkeypatch):
+    c, gc, key = game
+    monkeypatch.setattr(guestmod, "RATE_LIMIT", 30)
+    monkeypatch.setattr(guestmod, "RATE_MAX_ADDRESSES", 10)
+    busy = {"x-forwarded-for": "5.5.5.5"}
+    for i in range(40):
+        gc.get(f"/{key}/api/state", headers={"x-forwarded-for": f"6.6.6.{i}"})
+        r = gc.get(f"/{key}/api/state", headers=busy)
+    # The busy address was used on every step, so it never fell out: still capped.
+    assert "5.5.5.5" in guestmod._rate and r.status_code == 429

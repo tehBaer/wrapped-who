@@ -386,3 +386,67 @@ def test_results_only_for_the_revealed_round(client):
     names = [r["name"] for r in s["results"]]
     assert names == sorted(names, key=str.casefold)
     assert c.post("/api/game/next").json()["results"] is None
+
+
+# ---- final review fixes ---------------------------------------------------------
+
+
+def test_back_from_lobby_keeps_the_link_and_the_phones(client):
+    c, fake = client
+    link = c.post("/api/game/lobby").json()["guest_link"]
+    _phone("u1"); c.post("/api/game/me", json={"player_id": "host"})
+    s = c.post("/api/game/back").json()
+    assert s["game"]["lobby"] is False and s["game"]["rounds"] == []
+    assert s["guest_link"] == link and s["game"]["guest"]["devices"] == ["u1"]
+    assert s["game"]["host_player"] == "host" and "u1" in s["game"]["players"]
+    assert fake.calls == []
+    # Own phones again: the same key, the same phones.
+    s = c.post("/api/game/lobby").json()
+    assert s["guest_link"] == link and s["game"]["lobby"] is True
+    assert s["game"]["guest"]["devices"] == ["u1"]
+
+
+def test_back_is_only_from_the_lobby(client):
+    c, _ = client
+    assert c.post("/api/game/back").status_code == 409
+    c.post("/api/game/lobby")
+    c.post("/api/game/start", json={"mode": "own_phones"})
+    r = c.post("/api/game/back")
+    assert r.status_code == 409 and appmod.store.game()["rounds"]
+
+
+def test_back_after_the_link_ended_lets_own_phones_make_a_new_one(client, monkeypatch):
+    c, _ = client
+    t = [1000.0]; monkeypatch.setattr(appmod, "_now", lambda: t[0])
+    old = c.post("/api/game/lobby").json()["guest_link"]
+    t[0] += 3 * 3600
+    assert c.post("/api/game/back").json()["game"]["lobby"] is False
+    assert c.post("/api/game/lobby").json()["guest_link"] not in (None, old)
+
+
+def test_legacy_mode_none_plays_as_one_screen_and_again_sets_it(client):
+    c, _ = client
+    c.post("/api/game/start", json={"mode": "one_screen"})
+    g = appmod.store.game(); g["mode"] = None; appmod.store.save_game(g)
+    s = c.post("/api/game/pick", json={"pick": "u1"}).json()
+    assert s["group_score"]["played"] == 1
+    s = c.post("/api/game/again").json()
+    assert s["game"]["mode"] == "one_screen" and s["guest_link"] is None
+
+
+def test_host_link_ends_12h_after_it_was_made_despite_activity(client, monkeypatch):
+    c, _ = client
+    t = [1000.0]; monkeypatch.setattr(appmod, "_now", lambda: t[0])
+    link = c.post("/api/game/lobby").json()["guest_link"]
+    for _ in range(11):
+        t[0] += 3600
+        assert c.patch("/api/players/u1", json={"name": "Anna"}).json()["guest_link"] == link
+    t[0] += 3600
+    s = c.patch("/api/players/u1", json={"name": "Anna"}).json()
+    assert s["guest_link"] is None and s["guest_link_ended"] is True
+
+
+def test_main_config_hides_server_header_and_access_log(monkeypatch):
+    cfg = appmod._config()
+    assert cfg.app is appmod.root
+    assert cfg.server_header is False and cfg.access_log is False
