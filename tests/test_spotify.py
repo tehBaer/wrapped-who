@@ -386,3 +386,13 @@ def test_now_playing_none_when_nothing(store):
     authed_store(store)
     c = client(store, Script((204, None, None)))
     assert c.now_playing() is None
+
+
+def test_player_command_with_a_non_json_200_body_is_fine(store):
+    # Seen live 2026-12-07: PUT /me/player/pause answered 200 with a body that
+    # isn't JSON, and the Restart route crashed reading it.
+    authed_store(store)
+    c = Spotify(store, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"ok")))
+    assert c.pause() is None
+    c = Spotify(store, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b" \n")))
+    assert c.play("spotify:track:x") is None

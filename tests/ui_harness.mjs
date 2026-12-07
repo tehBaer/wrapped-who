@@ -365,6 +365,12 @@ check("A6 setup: a songs-each picker showing the game's number, 1 to 100",
   check("A9 it paints once the picker is closed", t.app.innerHTML.includes('id="songs-each"'));
 }
 
+{ // between rounds: the host's reveal shows Scores for everyone, not a top five
+  const sc = Array.from({ length: 7 }, (_, i) => ({ id: `p${i}`, name: `P${i}`, points: 7 - i }));
+  const h = screenHtml({ ...base, game: { ...running, revealed: true }, results: [], scores: sc, guessed: null }, false);
+  check("S2 host reveal: Scores heading and all seven players", h.includes(">Scores<") && (h.match(/<li>P\d/g) || []).length === 7);
+}
+
 // R: restart, free all names (2026-12-07)
 {
   const roundSt = { ...base, game: { ...running, host_player: "host" }, guessed: { guessed: 0, of: 2 } };

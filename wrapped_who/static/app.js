@@ -334,7 +334,7 @@ function revealHtml(st, isBusy, ui) {
     verdict = `<div><div class="owner-label">${owners.length > 1 ? "Their song" : "Whose song"}</div>${who}</div>`;
     const results = (st.results || []).map((r) =>
       `<li>${esc(r.name)} <span class="muted">${esc(RESULT[r.result] || "")}</span></li>`).join("");
-    after = `<ul class="results">${results}</ul>${scoreList((st.scores || []).slice(0, 5))}`;
+    after = `<ul class="results">${results}</ul><div class="owner-label">Scores</div>${scoreList(st.scores || [])}`;
   } else {
     const right = rnd.group_pick != null && rnd.owners.includes(rnd.group_pick);
     verdict = right

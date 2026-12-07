@@ -525,10 +525,14 @@ def _set_started(cursor: int, track_id: str, started_at: float | None) -> None:
             store.save_game(game)
 
 
-def _play_current() -> dict:
+def _play_current(on_active: bool = False) -> dict:
     """Start the current round's song. Returns the state, with `error` set
-    to "no_device" or "premium" when Spotify refused — never retried here,
-    the host taps Retry. The caller must not hold GAME_LOCK."""
+    to "no_device" or "premium" when Spotify refused — the host taps Retry.
+    The caller must not hold GAME_LOCK.
+
+    `on_active` (Next and Skip): play on whatever is already playing, without
+    naming a device — naming it again on every song made the phone's Spotify
+    stop. Only if Spotify then says no device is active is the stored one named."""
     with GAME_LOCK:
         game = store.game()
         rnd = g.current_round(game)
@@ -537,7 +541,15 @@ def _play_current() -> dict:
         track = g.track_for_round(game, rnd)
         cursor, device_id = game["cursor"], game.get("device_id")
     try:
-        sp.play(track["uri"], device_id)
+        if on_active:
+            try:
+                sp.play(track["uri"], None)
+            except SpotifyError as exc:
+                if exc.status != 404 or not device_id:
+                    raise
+                sp.play(track["uri"], device_id)
+        else:
+            sp.play(track["uri"], device_id)
     except SpotifyError as exc:
         if exc.status in (403, 404):
             _set_started(cursor, rnd["track_id"], None)
@@ -756,7 +768,7 @@ def _move(step) -> dict:
         except (SpotifyError, Cooldown) as exc:
             log.info("pause after last round failed (harmless, game is over): %s", exc)
         return _state(done=True)
-    return _play_current()
+    return _play_current(on_active=True)
 
 
 @game_api.post("/next")

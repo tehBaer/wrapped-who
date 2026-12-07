@@ -103,7 +103,7 @@ def guest_view(game: dict, player_id: str | None, now: float) -> dict:
             "results": sorted(({"name": game["players"][pid]["name"], "result": res}
                                for pid, res in results.items()),
                               key=lambda r: r["name"].casefold()),
-            "scores": g.scores(game)[:5],
+            "scores": g.scores(game),               # everyone, between every round
         })
     elif phase == "done":
         view["scores"] = g.scores(game)

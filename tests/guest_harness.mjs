@@ -238,5 +238,11 @@ const viewA = { ...round, my_guess: null };
   check("K1 Enter elsewhere does nothing", t.calls.length === 1);
 }
 
+{ // between rounds: a Scores heading and every player's points
+  const many = { ...reveal, scores: Array.from({ length: 7 }, (_, i) => ({ id: `p${i}`, name: `P${i}`, points: 7 - i })) };
+  const h = guestHtml(many);
+  check("S1 reveal: Scores heading and all seven players", h.includes(">Scores<") && (h.match(/<li>P\d/g) || []).length === 7);
+}
+
 console.log(failures ? `${failures} failing` : "all checks passed");
 process.exit(failures ? 1 : 0);

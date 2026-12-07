@@ -337,9 +337,14 @@ class Spotify:
                                "Let it rest; retrying extends it.")
             if resp.status_code >= 400:
                 raise SpotifyError(resp.status_code, _error_message(resp.content))
-            if resp.status_code == 204 or not resp.content:
+            if resp.status_code == 204 or not resp.content.strip():
                 return None
-            return resp.json()
+            try:
+                return resp.json()
+            except ValueError:
+                # Player commands sometimes answer 200 with a body that isn't
+                # JSON; the command worked, there is just nothing to read.
+                return None
         raise Cooldown("rate limited, gave up")
 
     # ---- endpoints ----------------------------------------------------------

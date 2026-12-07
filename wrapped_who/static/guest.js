@@ -67,6 +67,7 @@ function revealHtml(v) {
     ${cover}${info}
     <div class="owner-name">It was ${owners}</div>
     <ul class="results">${results}</ul>
+    <div class="owner-label">Scores</div>
     ${scoreList(v.scores || [])}
     <p class="muted">Waiting for the host's Next.</p>
   </div>`;

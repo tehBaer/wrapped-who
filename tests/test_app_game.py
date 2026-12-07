@@ -172,3 +172,28 @@ def test_device_choice_prefers_playing_then_phone_over_asleep_speaker(client):
     fake._devices.append({"id": "tv", "is_active": True, "type": "TV", "name": "TV"})
     c.post("/api/game/retry")
     assert appmod.store.game()["device_id"] == "tv"
+
+
+def test_next_plays_on_the_active_device_without_naming_it(client):
+    # Naming the device on every song made the phone's Spotify stop (2026-12-07).
+    c, fake = client
+    c.post("/api/game/start")
+    fake.calls.clear()
+    c.post("/api/game/next")
+    assert [p[2] for p in plays(fake)] == [None]
+
+
+def test_next_names_the_device_only_when_none_is_active(client):
+    c, fake = client
+    c.post("/api/game/start")
+    fake.calls.clear()
+    real_play = fake.play
+    def first_404(uri, device_id=None):
+        if device_id is None:
+            fake.calls.append(("play", uri, None))
+            raise SpotifyError(404, "Player command failed: No active device found")
+        return real_play(uri, device_id)
+    fake.play = first_404
+    body = c.post("/api/game/next").json()
+    assert [p[2] for p in plays(fake)] == [None, "d1"]
+    assert "error" not in body and body["game"]["started_at"] is not None
