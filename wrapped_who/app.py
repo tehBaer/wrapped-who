@@ -150,7 +150,9 @@ def state():
 @app.get("/api/guest/qr.svg")
 def guest_qr():
     """The live guest link as a QR code, for the lobby. 404 when no link is
-    live. Host socket only: the guest app has no such route."""
+    live. Host socket only: the guest app has no such route. The page asks
+    for it as `?k=<hash of the link>`, so a new link is a new URL and the
+    image may be cached privately; `k` itself is not needed here."""
     link = guests.guest_link(GUEST_ORIGIN, store.game(), _now())
     if not link:
         raise HTTPException(404, "no live guest link")
@@ -159,7 +161,7 @@ def guest_qr():
     buf = io.BytesIO()
     segno.make(link).save(buf, kind="svg", scale=6, xmldecl=False, light="#fff")
     return Response(buf.getvalue(), media_type="image/svg+xml",
-                    headers={"Cache-Control": "no-store"})
+                    headers={"Cache-Control": "private, max-age=10800"})
 
 
 # ---- auth -----------------------------------------------------------------

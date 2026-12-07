@@ -359,8 +359,11 @@ def test_qr_only_with_live_link(client):
     assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml")
     # An <img> only draws an SVG that names its namespace.
     assert 'xmlns="http://www.w3.org/2000/svg"' in r.text
-    assert r.headers.get("cache-control") == "no-store"
+    # The page keys the src on the link, so it may cache: a re-render doesn't refetch.
+    assert r.headers.get("cache-control") == "private, max-age=10800"
+    assert c.get("/api/guest/qr.svg?k=abc123").status_code == 200
     c.post("/api/game/new")
+    assert c.get("/api/guest/qr.svg?k=abc123").status_code == 404
     assert c.get("/api/guest/qr.svg").status_code == 404
     assert fake.calls == []   # the QR never reaches Spotify
 

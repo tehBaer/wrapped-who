@@ -18,7 +18,7 @@ const ctx = {
 ctx.window.document = ctx.document;
 vm.createContext(ctx);
 vm.runInContext(src, ctx);
-const { screenHtml, screenFor, fmtClock, cidHint, shouldPoll } = ctx;
+const { screenHtml, screenFor, fmtClock, cidHint, shouldPoll, carryError, qrSrc } = ctx;
 
 let failures = 0;
 function check(name, cond) {
@@ -110,7 +110,7 @@ const lobbySt = { ...base, game: lobbyGame, guest_link: link, guest_link_ended: 
   scores: [], group_score: { right: 0, played: 0 }, results: null };
 const m2 = screenHtml(lobbySt, false);
 check("M2 lobby: QR img, link, Play, joined names",
-  screenFor(lobbySt) === "lobby" && m2.includes('<img class="qr" src="/api/guest/qr.svg"') && m2.includes(link)
+  screenFor(lobbySt) === "lobby" && m2.includes('<img class="qr" src="/api/guest/qr.svg?k=') && m2.includes(link)
   && /data-action="start" data-mode="own_phones"[^>]*>Play</.test(m2) && m2.includes("Anna")
   && m2.includes('data-action="free" data-id="u1"') && m2.includes('data-action="copy-guest"')
   && m2.includes('data-action="me"'));
@@ -163,6 +163,26 @@ check("P1 polls only in the lobby and own-phones rounds",
   shouldPoll(lobbySt) && shouldPoll(ownRound) && shouldPoll(ownRev)
   && !shouldPoll({ ...base, game: oneGame }) && !shouldPoll({ ...base, game: roster })
   && !shouldPoll({ ...base, auth: false, game: emptyGame }) && !shouldPoll({ ...ownRev, game: { ...ownRev.game, cursor: 2 } }));
+
+// E: a poll must not swap the specific playback-error card for the generic one.
+const failed = { ...ownRound, game: { ...ownRound.game, started_at: null }, error: "no_device", error_detail: "x" };
+const polled = { ...ownRound, game: { ...ownRound.game, started_at: null } };
+const kept = carryError(failed, polled);
+check("E1 poll keeps the no_device card while the round is unplayed",
+  kept.error === "no_device" && screenHtml(kept, false).includes("Spotify found no speaker"));
+const prem = carryError({ ...failed, error: "premium", error_detail: "Premium required" }, polled);
+check("E2 poll keeps the premium card and its detail",
+  screenHtml(prem, false).includes("Premium is required") && screenHtml(prem, false).includes("Premium required"));
+check("E3 error dropped once the song plays or the round moves on",
+  carryError(failed, { ...polled, game: { ...polled.game, started_at: 5 } }).error === undefined
+  && carryError(failed, { ...polled, game: { ...polled.game, cursor: 1 } }).error === undefined);
+const k1 = qrSrc("https://x/guess/AAA/"), k2 = qrSrc("https://x/guess/BBB/");
+check("Q1 QR src is keyed on the link, without the key itself",
+  k1.startsWith("/api/guest/qr.svg?k=") && k1 !== k2 && k1 === qrSrc("https://x/guess/AAA/") && !k1.includes("AAA")
+  && m2.includes(`src="${qrSrc(link)}"`));
+const lobbyOne = screenHtml(lobbySt, false);
+check("Q2 One screen instead says what it does",
+  lobbyOne.includes("Ends the guest link and starts the music"));
 
 // F: footer and banner
 check("F1 footer budget", r.includes("3 / 300"));

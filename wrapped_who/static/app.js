@@ -157,7 +157,7 @@ function lobbyHtml(st, isBusy) {
   const dis = isBusy ? "disabled" : "";
   const join = st.guest_link
     ? `<div class="card round"><h2>Join on your phones</h2>
-        <img class="qr" src="/api/guest/qr.svg" alt="QR code for the guest link">
+        <img class="qr" src="${qrSrc(st.guest_link)}" alt="QR code for the guest link">
         <p class="link">${esc(st.guest_link)}</p>
         <button data-action="copy-guest" ${dis}>Copy / Share link</button></div>`
     : st.guest_link_ended ? endedCard(isBusy) : "";
@@ -177,7 +177,19 @@ function lobbyHtml(st, isBusy) {
     <p class="muted">Pick yourself to guess from this phone too.</p></div>`;
   return `${join}${people}${me}
     <button class="primary huge" data-action="start" data-mode="own_phones" ${dis}>Play</button>
-    <button data-action="start" data-mode="one_screen" ${dis}>One screen instead</button>`;
+    <button data-action="start" data-mode="one_screen" ${dis}>One screen instead</button>
+    <p class="muted">Ends the guest link and starts the music.</p>`;
+}
+
+// The QR's URL changes with the link (a short hash, never the key itself),
+// so the browser may cache it and a re-render doesn't refetch or blank it.
+function qrSrc(link) {
+  let h = 0x811c9dc5;                     // FNV-1a, 32 bit
+  for (let i = 0; i < link.length; i++) {
+    h ^= link.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `/api/guest/qr.svg?k=${h.toString(16)}`;
 }
 
 function fmtAgo(ts) {
@@ -394,6 +406,15 @@ async function api(method, path, body) {
 // Re-reads the app's own state (never Spotify). Used on load, on focus and
 // by the poll. One at a time; dropped while an action runs; and its answer is
 // thrown away if an action started after it did, so a slow poll can't undo a tap.
+// /api/state never carries a playback error (start/retry/next add it to their
+// own answer). Keep it while the same round is still unplayed, so a poll
+// doesn't swap "no speaker" or the Premium note for the generic card.
+function carryError(prev, next) {
+  if (!prev || !prev.error || !next || !next.game || next.error) return next;
+  if (prev.game.cursor !== next.game.cursor || next.game.started_at) return next;
+  return { ...next, error: prev.error, error_detail: prev.error_detail };
+}
+
 async function refresh() {
   if (inflight || busy) return;
   inflight = true;
@@ -408,7 +429,7 @@ async function refresh() {
     inflight = false;
   }
   if (!data || mine !== seq || busy) return;
-  state = data;
+  state = carryError(state, data);
   render();
 }
 
