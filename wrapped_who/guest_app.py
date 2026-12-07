@@ -20,6 +20,7 @@ import collections
 import os
 import secrets
 import threading
+import unicodedata
 
 import anyio
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -36,8 +37,9 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 COOKIE = "gw_guest"
 COOKIE_PATH = "/guess"          # the path the browser sees; never sent to sortify, turflukt or the host page
 MAX_BODY = 1024
-RATE_LIMIT = 120                # requests per address
+RATE_LIMIT = 1200               # requests per address (a party shares one public IP: 20 phones x 30 polls)
 RATE_WINDOW = 60.0              # seconds
+JOINED = "joined"                # set on players the guest page created ("I'm not on the list")
 _PAGE_FILES = {"": "guest.html", "guest.js": "guest.js", "style.css": "style.css"}
 
 # Sent with every guest response. The key is in the URL, so no Referer may
@@ -116,17 +118,17 @@ def _over_rate(address: str, now: float) -> bool:
 # ---- the guard in front of every route --------------------------------------
 
 
-async def _plain(send, status: int, body: bytes = b"", content_type: bytes = b"application/json") -> None:
-    headers = [(b"content-length", str(len(body)).encode())] + _HEADERS
-    if body:
-        headers.append((b"content-type", content_type))
+async def _plain(send, status: int) -> None:
+    """A bare status with an empty body (404, 413, 429)."""
+    headers = [(b"content-length", b"0")] + _HEADERS
     await send({"type": "http.response.start", "status": status, "headers": headers})
-    await send({"type": "http.response.body", "body": body})
+    await send({"type": "http.response.body", "body": b""})
 
 
 class _Guard:
-    """Rate cap, body cap, then the key gate — before any routing or body
-    parsing, so a wrong key is a 404 whatever the request looks like."""
+    """Rate cap, then the key gate, then the body cap — all before routing
+    or body parsing. Without the live key the answer is an empty 404 whatever
+    the request carries; nothing between games says anything else."""
 
     def __init__(self, app):
         self.app = app
@@ -147,7 +149,12 @@ class _Guard:
             await send(message)
 
         if _over_rate(_address(scope), _now()):
-            await _plain(send, 429, b'{"detail":"too many requests \xe2\x80\x94 wait a minute"}')
+            await _plain(send, 429)
+            return
+
+        key = scope["path"].lstrip("/").split("/", 1)[0] if scope["path"].startswith("/") else ""
+        if not key or not await anyio.to_thread.run_sync(_gate, key):
+            await _plain(send, 404)
             return
 
         for name, value in scope.get("headers") or []:
@@ -157,7 +164,7 @@ class _Guard:
                 except ValueError:
                     too_big = True
                 if too_big:
-                    await _plain(send, 413, b'{"detail":"too large"}')
+                    await _plain(send, 413)
                     return
         chunks, size = [], 0
         while True:
@@ -167,17 +174,12 @@ class _Guard:
             chunk = message.get("body", b"")
             size += len(chunk)
             if size > MAX_BODY:
-                await _plain(send, 413, b'{"detail":"too large"}')
+                await _plain(send, 413)
                 return
             chunks.append(chunk)
             if not message.get("more_body", False):
                 break
         body = b"".join(chunks)
-
-        key = scope["path"].lstrip("/").split("/", 1)[0] if scope["path"].startswith("/") else ""
-        if not key or not await anyio.to_thread.run_sync(_gate, key):
-            await _plain(send, 404)
-            return
 
         replayed = False
 
@@ -273,32 +275,71 @@ def state(key: str, request: Request):
     return guests.guest_view(game, _player(game, request), _now())
 
 
+def _clean_name(raw: str | None) -> str:
+    """NFKC, no invisible format characters (zero-width, bidi controls),
+    trimmed to 40 characters. Stored raw otherwise: the page escapes it."""
+    text = unicodedata.normalize("NFKC", raw or "")
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    return text.strip()[:40].strip()
+
+
+def _held(game: dict, pid: str) -> bool:
+    return pid in game["guest"]["devices"].values() or pid == game.get("host_player")
+
+
+def _leave(game: dict, pid: str) -> None:
+    """A phone stops being `pid`. Its guess on the open round goes, so the
+    next phone to take the name doesn't inherit it. A player the guest page
+    made (no songs) and nobody holds any more is removed with its guesses,
+    so a mistyped name leaves no ghost on every phone's buttons."""
+    rnd = g.current_round(game)
+    if rnd is not None and not game["revealed"]:
+        rnd["guesses"].pop(pid, None)
+    player = game["players"].get(pid)
+    if player is None or not player.get(JOINED) or player["tracks"] or _held(game, pid):
+        return
+    del game["players"][pid]
+    for i, r in enumerate(game["rounds"]):
+        r["guesses"].pop(pid, None)
+        if i == game["cursor"] and not game["revealed"]:
+            # Picks of the gone name on the open round go too, so those phones pick again.
+            r["guesses"] = {k: v for k, v in r["guesses"].items() if v != pid}
+
+
 @guest_app.post("/{key}/api/join")
 def join(key: str, body: Join, request: Request, response: Response):
     with GAME_LOCK:
-        game = _live_game(key)
+        game = _live_game(key)        # a fresh copy: nothing changed here is saved on a refusal
         devices = game["guest"]["devices"]
-        old = request.cookies.get(COOKIE)
-        if old in devices:
-            del devices[old]                        # this phone switches names
+        players = game["players"]
+        old_pid = devices.pop(request.cookies.get(COOKIE) or "", None)
         if body.player_id is not None:
-            pid = body.player_id
-            if pid not in game["players"]:
-                raise HTTPException(409, "that name isn't in the game — pick one from the list")
-            if pid in devices.values() or pid == game.get("host_player"):
-                raise HTTPException(409, "that name is already taken on another phone")
+            pid, name = body.player_id, None
         else:
-            name = (body.new_name or "").strip()[:40]
+            name = _clean_name(body.new_name)
             if not name:
                 raise HTTPException(422, "type your name, or pick it from the list")
             pid = g.player_key(name)
-            if pid in game["players"] or any(p["name"].strip().casefold() == name.casefold()
-                                             for p in game["players"].values()):
+            mine = players.get(old_pid) if old_pid else None
+            if mine and (pid == old_pid or _clean_name(mine["name"]).casefold() == name.casefold()):
+                pid, name = old_pid, None           # typed the name this phone already holds
+        if old_pid is not None and old_pid != pid:
+            _leave(game, old_pid)
+        if name is None:
+            if pid not in players:
+                raise HTTPException(409, "that name isn't in the game — pick one from the list")
+            if _held(game, pid):
+                raise HTTPException(409, "that name is already taken on another phone")
+        else:
+            if pid in players or any(_clean_name(p["name"]).casefold() == name.casefold()
+                                     for p in players.values()):
                 raise HTTPException(409, "that name is taken — pick it from the list")
+            if sum(1 for p in players.values() if p.get(JOINED)) >= guests.MAX_PHONES:
+                raise HTTPException(409, "no more new names in this game — pick one from the list")
         if len(devices) >= guests.MAX_PHONES:
             raise HTTPException(409, "the game is full — ask the host to free a name")
-        if body.player_id is None:
-            game["players"][pid] = {"name": name, "tracks": []}
+        if name is not None:
+            players[pid] = {"name": name, "tracks": [], JOINED: True}
         cookie = secrets.token_urlsafe(24)
         devices[cookie] = pid
         now = _now()

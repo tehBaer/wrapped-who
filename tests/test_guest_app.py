@@ -175,10 +175,13 @@ def test_dispatch_by_port(monkeypatch):
 
 def test_limits(game):
     c, gc, key = game
-    assert gc.post(f"/{key}/api/join", content=b"{" + b" " * 2000 + b"}",
-                   headers={"content-type": "application/json"}).status_code == 413
-    codes = [gc.get(f"/{key}/api/state", headers={"x-forwarded-for": "9.9.9.9"}).status_code for _ in range(121)]
-    assert codes[-1] == 429 and 429 not in codes[:120]
+    r = gc.post(f"/{key}/api/join", content=b"{" + b" " * 2000 + b"}",
+                headers={"content-type": "application/json"})
+    assert r.status_code == 413 and r.text == ""
+    # Ruling R8: 1200 per 60 s per address — a party's phones share one public IP.
+    codes = [gc.get(f"/{key}/api/state", headers={"x-forwarded-for": "9.9.9.9"}) for _ in range(1201)]
+    assert codes[-1].status_code == 429 and codes[-1].text == ""
+    assert all(r.status_code == 200 for r in codes[:1200])
 
 
 def test_guest_routes_make_no_spotify_calls(game):
@@ -328,8 +331,9 @@ def test_done_and_lobby_phases(game):
     assert v["phase"] == "lobby" and "scores" not in v and "song" not in v
 
 
-def test_rate_cap_uses_last_forwarded_address(game):
+def test_rate_cap_uses_last_forwarded_address(game, monkeypatch):
     c, gc, key = game
+    monkeypatch.setattr(guestmod, "RATE_LIMIT", 120)
     for i in range(120):
         assert gc.get(f"/{key}/api/state", headers={"x-forwarded-for": f"1.1.1.{i}, 8.8.8.8"}).status_code == 200
     assert gc.get(f"/{key}/api/state", headers={"x-forwarded-for": "2.2.2.2, 8.8.8.8"}).status_code == 429
@@ -345,3 +349,116 @@ def test_body_cap_without_content_length(game):
         yield b'"}'
     r = gc.post(f"/{key}/api/join", content=chunks(), headers={"content-type": "application/json"})
     assert r.status_code == 413
+
+
+# ---- fix round 1 ------------------------------------------------------------
+
+
+def _player_ids():
+    return sorted(appmod.store.game()["players"])
+
+
+def test_rejoin_with_new_name_leaves_no_ghost(game):
+    c, gc, key = game
+    for i in range(30):
+        assert gc.post(f"/{key}/api/join", json={"new_name": f"Kari{i}"}).status_code == 200
+    assert _player_ids() == ["host", "paste:kari29", "u1", "u2"]
+    assert list(appmod.store.game()["guest"]["devices"].values()) == ["paste:kari29"]
+    # Switching from a typed name to a listed one removes the typed one too.
+    gc.post(f"/{key}/api/join", json={"player_id": "u1"})
+    assert _player_ids() == ["host", "u1", "u2"]
+    # Typing the name this phone already holds keeps the same player.
+    gc.post(f"/{key}/api/join", json={"new_name": "Per"})
+    gc.post(f"/{key}/api/guess", json={"round": 1, "pick": "u2"})
+    gc.post(f"/{key}/api/join", json={"new_name": " per "})
+    assert _player_ids() == ["host", "paste:per", "u1", "u2"]
+    assert gc.get(f"/{key}/api/state").json()["my_guess"] == "u2"
+
+
+def test_ghost_removed_with_its_guesses_and_picks(game):
+    c, gc, key = game
+    gc.post(f"/{key}/api/join", json={"new_name": "Kari"})
+    gc.post(f"/{key}/api/guess", json={"round": 1, "pick": "u2"})
+    other = _guest_client()
+    other.post(f"/{key}/api/join", json={"player_id": "u1"})
+    other.post(f"/{key}/api/guess", json={"round": 1, "pick": "paste:kari"})
+    gc.post(f"/{key}/api/join", json={"new_name": "Kaari"})
+    guesses = appmod.store.game()["rounds"][0]["guesses"]
+    assert "paste:kari" not in guesses and "paste:kari" not in guesses.values()
+    assert other.get(f"/{key}/api/state").json()["my_guess"] is None
+
+
+def test_typed_name_held_elsewhere_is_kept(game):
+    c, gc, key = game
+    gc.post(f"/{key}/api/join", json={"new_name": "Kari"})
+    # The host freed the phone's name; the player stays (the host decides about it).
+    c.delete("/api/game/devices/paste:kari")
+    c.post("/api/game/me", json={"player_id": "paste:kari"})
+    gc.post(f"/{key}/api/join", json={"new_name": "Ola"})
+    assert "paste:kari" in appmod.store.game()["players"]
+
+
+def test_guest_made_players_are_capped(game, monkeypatch):
+    c, gc, key = game
+    monkeypatch.setattr(gs, "MAX_PHONES", 2)
+    a, b = _guest_client(), _guest_client()
+    assert a.post(f"/{key}/api/join", json={"new_name": "X"}).status_code == 200
+    assert b.post(f"/{key}/api/join", json={"new_name": "Y"}).status_code == 200
+    c.delete("/api/game/devices/paste:x")          # A's name freed; player X stays
+    r = a.post(f"/{key}/api/join", json={"new_name": "Z"})
+    assert r.status_code == 409 and "paste:z" not in appmod.store.game()["players"]
+    # Picking a listed name still works.
+    assert a.post(f"/{key}/api/join", json={"player_id": "paste:x"}).status_code == 200
+
+
+def test_switching_names_drops_the_guess_left_behind(game):
+    c, gc, key = game
+    gc.post(f"/{key}/api/join", json={"player_id": "u1"})
+    gc.post(f"/{key}/api/guess", json={"round": 1, "pick": "u2"})
+    gc.post(f"/{key}/api/join", json={"player_id": "host"})
+    assert "u1" not in appmod.store.game()["rounds"][0]["guesses"]
+    other = _guest_client()
+    other.post(f"/{key}/api/join", json={"player_id": "u1"})
+    assert other.get(f"/{key}/api/state").json()["my_guess"] is None
+
+
+def test_switching_after_reveal_keeps_the_scored_guess(game):
+    c, gc, key = game
+    gc.post(f"/{key}/api/join", json={"player_id": "u1"})
+    gc.post(f"/{key}/api/guess", json={"round": 1, "pick": "u2"})
+    c.post("/api/game/reveal")
+    gc.post(f"/{key}/api/join", json={"player_id": "host"})
+    assert appmod.store.game()["rounds"][0]["guesses"]["u1"] == "u2"
+
+
+def test_refused_switch_changes_nothing(game):
+    c, gc, key = game
+    gc.post(f"/{key}/api/join", json={"new_name": "Kari"})
+    gc.post(f"/{key}/api/guess", json={"round": 1, "pick": "u2"})
+    _guest_client().post(f"/{key}/api/join", json={"player_id": "u1"})
+    before = appmod.store.game()
+    assert gc.post(f"/{key}/api/join", json={"player_id": "u1"}).status_code == 409
+    assert appmod.store.game() == before
+    assert gc.get(f"/{key}/api/state").json()["you"]["id"] == "paste:kari"
+
+
+def test_wrong_key_oversize_body_is_empty_404(game):
+    c, gc, key = game
+    r = gc.post("/nope/api/join", content=b"x" * 5000, headers={"content-type": "application/json"})
+    assert r.status_code == 404 and r.text == ""
+
+    def chunks():
+        yield b"x" * 3000
+    r = gc.post("/nope/api/join", content=chunks(), headers={"content-type": "application/json"})
+    assert r.status_code == 404 and r.text == ""
+
+
+def test_names_normalised_before_checks(game):
+    c, gc, key = game
+    r = gc.post(f"/{key}/api/join", json={"new_name": "Anna\u200b"})
+    assert r.status_code == 409 and r.json()["detail"] == "that name is taken — pick it from the list"
+    assert gc.post(f"/{key}/api/join", json={"new_name": "\u200b\u200d\u2066\ufeff"}).status_code in (409, 422)
+    assert gc.post(f"/{key}/api/join", json={"new_name": "\u202eKari\u202c"}).status_code == 200
+    assert appmod.store.game()["players"]["paste:kari"]["name"] == "Kari"
+    # NFKC: full-width letters are the same name.
+    assert _guest_client().post(f"/{key}/api/join", json={"new_name": "\uff2b\uff41\uff52\uff49"}).status_code == 409
