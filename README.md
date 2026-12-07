@@ -35,8 +35,9 @@ screen or on their own phones.
 
 ### Own phones: the rules
 
-- One point per right guess. A guess on your own song doesn't count, and
-  your phone looks the same as everyone's, so nobody can tell it's yours.
+- One point per right guess. Everyone's buttons show every name with songs,
+  their own too. A guess on your own song never counts, so guess anything —
+  your phone looks the same as everyone's and nobody can tell it's yours.
 - One phone per name. If someone switches phones, tap **Free** next to
   their name in the lobby, the roster, or under **Guests** during the game,
   and they join again.

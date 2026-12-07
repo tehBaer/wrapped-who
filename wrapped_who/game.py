@@ -208,8 +208,6 @@ def record_guess(game: dict, player_id: str, round_no: int, pick: str) -> None:
     rnd = _check_open_round(game, pick)
     if player_id not in game["players"]:
         raise ValueError("unknown player")
-    if pick == player_id:
-        raise ValueError("cannot pick yourself")
     rnd["guesses"][player_id] = pick
 
 
@@ -259,13 +257,15 @@ def group_score(game: dict) -> dict:
 
 
 def name_choices(game: dict, player_id: str | None) -> list[dict]:
-    """Every player with songs but the asker, alphabetical. A player without
-    songs (joined with "I'm not on the list") guesses but is never the
-    answer, so they are never a choice. Never depends on the round, so an
-    owner's list looks the same as everyone else's."""
+    """Every player with songs, the asker included, alphabetical. Your own
+    name is a choice too: a guess on your own song never scores, and with
+    the same buttons for everyone nobody can tell whose song it is. A player
+    without songs (joined with "I'm not on the list") guesses but is never
+    the answer, so they are never a choice. Never depends on the round.
+    `player_id` is kept for the callers; it no longer changes the list."""
     return sorted(({"id": pid, "name": p["name"]}
                    for pid, p in game["players"].items()
-                   if pid != player_id and p.get("tracks")),
+                   if p.get("tracks")),
                   key=lambda c: c["name"].casefold())
 
 

@@ -298,7 +298,7 @@ function roundHtml(st, isBusy, ui) {
     if (st.guessed) count = `<div class="counter">${st.guessed.guessed} of ${st.guessed.of} have guessed</div>`;
     if (g.host_player && g.players[g.host_player]) {
       const mine = (rnd.guesses || {})[g.host_player];
-      names = `<div class="names">${byName(g, answerIds(g).filter((id) => id !== g.host_player)).map((c) =>
+      names = `<div class="names">${byName(g, answerIds(g)).map((c) =>
         `<button data-action="guess" data-round="${n}" data-pick="${esc(c.id)}" aria-pressed="${c.id === mine ? "true" : "false"}" ${dis}>${esc(c.name)}</button>`).join("")}</div>`;
     }
     reveal = `<button class="primary huge" data-action="reveal" ${dis}>Reveal</button>`;

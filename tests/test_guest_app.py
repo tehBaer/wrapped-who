@@ -66,8 +66,9 @@ def test_join_guess_and_no_answer_before_reveal(game):
     assert gc.post(f"/{key}/api/join", json={"player_id": "u1"}).status_code == 200
     v = gc.get(f"/{key}/api/state").json()
     assert v["phase"] == "round" and v["you"]["id"] == "u1"
-    assert [n["id"] for n in v["names"]] == [n["id"] for n in sorted(
-        [{"id": "u2", "name": "Ben"}, {"id": "host", "name": "Bjørn"}], key=lambda n: n["name"].casefold())]
+    assert [n["id"] for n in v["names"]] == [n["id"] for n in sorted(        # own name included
+        [{"id": "u1", "name": "Anna"}, {"id": "u2", "name": "Ben"}, {"id": "host", "name": "Bjørn"}],
+        key=lambda n: n["name"].casefold())]
     raw = gc.get(f"/{key}/api/state").text
     for leak in ("owners", "track", "title", "spotify:track", "t2", "t1"):
         assert leak not in raw
@@ -281,7 +282,7 @@ def test_guess_needs_join_and_refuses_old_round_and_reveal(game):
     assert gc.post(f"/{key}/api/guess", json={"round": 1, "pick": "u2"}).status_code == 409
     gc.post(f"/{key}/api/join", json={"player_id": "u1"})
     assert gc.post(f"/{key}/api/guess", json={"round": 2, "pick": "u2"}).status_code == 409
-    assert gc.post(f"/{key}/api/guess", json={"round": 1, "pick": "u1"}).status_code == 409
+    assert gc.post(f"/{key}/api/guess", json={"round": 1, "pick": "u1"}).status_code == 200   # own name is fine
     c.post("/api/game/reveal")
     r = gc.post(f"/{key}/api/guess", json={"round": 1, "pick": "u2"})
     assert r.status_code == 409 and r.json()["detail"] == "round already revealed"

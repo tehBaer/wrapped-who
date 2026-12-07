@@ -131,9 +131,9 @@ const ownRound = { ...base, game: { ...running, host_player: "host" }, guest_lin
   guessed: { guessed: 2, of: 3 }, scores: [], group_score: { right: 0, played: 0 }, results: null };
 const m4 = screenHtml(ownRound, false);
 check("M4 own-phones round shows the guessed count", m4.includes("2 of 3 have guessed"));
-check("M4b host's own buttons: everyone but the host, with Reveal",
-  (m4.match(/data-action="guess"/g) || []).length === 1 && m4.includes('data-pick="u1"')
-  && !m4.includes('data-pick="host"') && m4.includes('data-action="reveal"'));
+check("M4b host's own buttons: everyone with songs, the host too, with Reveal",
+  (m4.match(/data-action="guess"/g) || []).length === 2 && m4.includes('data-pick="u1"')
+  && m4.includes('data-pick="host"') && m4.includes('data-action="reveal"'));
 // Owner parity: round 1 is Anna's, round 2 the host's; apart from the counter
 // and the clock, the host's screen must be byte-identical.
 const strip = (h) => h.replace(/Round \d+ of \d+/, "").replace(/data-round="\d+"/g, "");

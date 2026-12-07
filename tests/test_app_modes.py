@@ -172,7 +172,7 @@ def test_guess_needs_host_player_and_reports_rule_text(client):
     assert r.status_code == 409
     c.post("/api/game/me", json={"player_id": "host"})
     r = c.post("/api/game/guess", json={"round": 1, "pick": "host"})
-    assert r.status_code == 409 and r.json()["detail"] == "cannot pick yourself"
+    assert r.status_code == 200                       # your own name is a guess like any other
 
 
 def test_pick_is_one_screen_only(client):

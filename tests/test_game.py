@@ -177,12 +177,12 @@ def test_guess_for_old_round_refused():
     assert game["rounds"][1]["guesses"] == {}
 
 
-def test_guess_refused_after_reveal_and_for_self_and_unknown():
+def test_guess_refused_after_reveal_and_for_unknown():
     game = _game(P, [("t1", ["a"])], revealed=True)
     with pytest.raises(ValueError):
         record_guess(game, "h", 1, "a")
     game["revealed"] = False
-    for args in [("h", 1, "h"), ("h", 1, "zz"), ("zz", 1, "a")]:
+    for args in [("h", 1, "zz"), ("zz", 1, "a")]:
         with pytest.raises(ValueError):
             record_guess(game, *args)
 
@@ -195,8 +195,20 @@ def test_guess_can_change_until_reveal():
 
 def test_name_choices_same_for_owner_and_others():
     game = _game(P, [("t1", ["a"])])
-    assert [c["id"] for c in name_choices(game, "a")] == ["b", "h"]       # Ben, Bjørn
-    assert [c["id"] for c in name_choices(game, "b")] == ["a", "h"]       # anna, Bjørn
+    # Everyone sees every name, their own too: the owner's list is everyone's list.
+    assert [c["id"] for c in name_choices(game, "a")] == ["a", "b", "h"]
+    assert [c["id"] for c in name_choices(game, "b")] == ["a", "b", "h"]
+
+
+def test_a_player_may_guess_their_own_name_and_it_never_scores():
+    game = _game(P, [("t1", ["a"]), ("t2", ["b"])])
+    record_guess(game, "a", 1, "a")          # own song, own name: "own", no point
+    game["revealed"] = True
+    assert next(s for s in scores(game) if s["id"] == "a")["points"] == 0
+    game["revealed"] = False; game["cursor"] = 1
+    record_guess(game, "a", 2, "a")          # someone else's song, own name: just wrong
+    game["revealed"] = True
+    assert next(s for s in scores(game) if s["id"] == "a")["points"] == 0
 
 
 def test_guessed_count_includes_owner_decoy():
