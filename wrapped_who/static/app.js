@@ -1,4 +1,4 @@
-// wrapped-who page. One state object from the server, one pure render.
+// Guess Who? page. One state object from the server, one pure render.
 // The only timer is the visible stopwatch; nothing polls.
 "use strict";
 
@@ -75,7 +75,7 @@ function setupHtml(st, isBusy) {
   let playlist;
   if (!pl) {
     playlist = `<div class="card"><h2>Party playlist</h2>
-      <input type="text" id="playlist-name" value="Wrapped party 2025">
+      <input type="text" id="playlist-name" value="Guess Who?">
       <button class="primary" data-action="create" ${isBusy ? "disabled" : ""}>Create shared playlist</button>
       <p class="muted">You own it; friends add their Wrapped songs to it.</p></div>`;
   } else {
@@ -192,7 +192,7 @@ function screenHtml(st, isBusy) {
   const banner = st.banner ? `<div class="banner">${esc(st.banner)}</div>` : "";
   const note = toast ? `<div class="error">${esc(toast)}</div>` : "";
   const footer = `<footer>calls today ${st.budget.spent} / ${st.budget.cap}</footer>`;
-  return `<h1>wrapped-who</h1>${banner}${note}${body}${footer}`;
+  return `<h1>Guess Who?</h1>${banner}${note}${body}${footer}`;
 }
 
 // ---- wiring ---------------------------------------------------------------

@@ -1,5 +1,5 @@
 [Unit]
-Description=wrapped-who - guess whose Wrapped song is playing
+Description=Guess Who? - guess whose Wrapped song is playing
 After=network-online.target
 
 [Service]

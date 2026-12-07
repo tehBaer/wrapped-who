@@ -31,7 +31,7 @@ CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9]{32}$")
 
 store = Store()
 sp = Spotify(store)
-app = FastAPI(title="wrapped-who")
+app = FastAPI(title="Guess Who?")
 
 
 # ---- state & errors -------------------------------------------------------
@@ -88,7 +88,7 @@ def _auth_page(status: int, msg: str) -> HTMLResponse:
     body = (
         "<!doctype html><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
-        "<title>wrapped-who</title>"
+        "<title>Guess Who?</title>"
         '<body style="font-family:system-ui,sans-serif;background:#121212;color:#ededed;'
         'max-width:26rem;margin:0 auto;padding:2rem;text-align:center">'
         f'<h2 style="font-size:1.15rem;font-weight:500;line-height:1.4">{msg}</h2>'
@@ -139,7 +139,7 @@ def auth_callback(code: str | None = None, state: str | None = None, error: str 
 
 
 class PlaylistCreate(BaseModel):
-    name: str = "Wrapped party 2025"
+    name: str = "Guess Who?"
 
 
 class PlayerRename(BaseModel):
@@ -152,7 +152,7 @@ def playlist_create(body: PlaylistCreate):
     game = store.game()
     if game["playlist"]:
         raise HTTPException(409, "this game already has a playlist — start a New game first")
-    name = body.name.strip() or "Wrapped party 2025"
+    name = body.name.strip() or "Guess Who?"
     created = sp.create_playlist(name)
     game["playlist"] = {"id": created["id"], "name": created["name"],
                         "url": g.playlist_url(created["id"]),

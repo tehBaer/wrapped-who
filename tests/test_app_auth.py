@@ -70,7 +70,7 @@ def test_auth_callback_cooldown_renders_a_page_not_raw_json(client):
     r = c.get("/auth/callback?code=abc&state=s1")
     assert r.status_code == 400
     assert "text/html" in r.headers["content-type"]
-    assert "wrapped-who" in r.text
+    assert "Guess Who?" in r.text
 
 
 def test_cooldown_maps_to_429_with_banner(client, monkeypatch):

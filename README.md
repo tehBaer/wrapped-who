@@ -1,4 +1,6 @@
-# wrapped-who
+# Guess Who?
+
+(The repo and the service are still called `wrapped-who`.)
 
 Guess whose Spotify Wrapped song is playing. One phone, a room of friends.
 

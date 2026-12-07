@@ -30,7 +30,7 @@ def test_create_playlist_saves_into_game(client):
 
 def test_create_playlist_default_name_and_refuses_second(client):
     c, fake = client
-    assert c.post("/api/playlist", json={}).json()["game"]["playlist"]["name"] == "Wrapped party 2025"
+    assert c.post("/api/playlist", json={}).json()["game"]["playlist"]["name"] == "Guess Who?"
     r = c.post("/api/playlist", json={"name": "Again"})
     assert r.status_code == 409
     assert len(fake.calls) == 1

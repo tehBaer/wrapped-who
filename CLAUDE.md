@@ -1,4 +1,4 @@
-# wrapped-who — rules for Claude
+# Guess Who? (wrapped-who) — rules for Claude
 
 The Spotify API budget rules in `~/kode/spotify/sortify/CLAUDE.md` apply here
 in full. Short version: never call api.spotify.com by hand, never run a bulk
