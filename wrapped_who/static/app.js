@@ -156,7 +156,7 @@ function setupHtml(st, isBusy) {
   const summary = a ? `<p class="muted">${esc(a.name)} · ${a.found} found${a.unmatched.length ? ` · not found: ${esc(a.unmatched.join(", "))}` : ""}</p>` : "";
   const add = `<div class="card"><h2>Add a friend</h2>
     <input type="text" id="friend-name" placeholder="Their name" autocomplete="off">
-    <textarea id="friend-text" rows="5" placeholder="Paste their songs, one per line — song links or titles"></textarea>
+    <textarea id="friend-text" rows="5" placeholder="Paste the link of your copy of their playlist — or their songs, one per line (links or titles)"></textarea>
     <button class="primary" data-action="add" ${isBusy ? "disabled" : ""}>Add their songs</button>
     <p class="muted">Links are exact. Titles are searched, about a call each — a minute per friend.</p>${summary}</div>`;
   const ready = ids.filter((u) => g.players[u].tracks.length).length >= 2 && !isBusy;

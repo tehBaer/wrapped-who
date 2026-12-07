@@ -387,22 +387,38 @@ def player_add(body: PlayerAdd):
     if not name:
         raise HTTPException(400, "whose songs are these? a name is needed")
     parsed = g.parse_paste(body.text)
-    if not parsed["tracks"] and not parsed["queries"]:
-        if parsed["playlists"]:
-            raise HTTPException(400, "playlist links can't be read yet — paste the songs "
-                                     "themselves, as links or titles, one per line")
+    only_playlist = bool(parsed["playlists"]) and not parsed["tracks"] and not parsed["queries"]
+    if not parsed["tracks"] and not parsed["queries"] and not only_playlist:
         raise HTTPException(400, "paste their songs first — one per line")
     limit = max(1, min(body.limit, 100))
     found: list[dict] = []
     seen: set[str] = set()
     unmatched: list[str] = []
 
-    def keep(raw: dict) -> None:
-        track = g.track_from_item({"item": raw})
+    def keep_entry(entry: dict) -> None:
+        track = g.track_from_item(entry)
         if track and track["id"] not in seen and len(found) < limit:
             seen.add(track["id"])
             found.append(track)
 
+    def keep(raw: dict) -> None:
+        keep_entry({"item": raw})
+
+    if only_playlist:
+        # The host's own copy of a friend's list (e.g. Your Top Songs 2026,
+        # duplicated into his account): the API reads his own playlists,
+        # never other people's. One call; the first songs in list order.
+        try:
+            entries = sp.playlist_items(parsed["playlists"][0], max_pages=1)
+        except SpotifyError as exc:
+            if exc.status in (403, 404):
+                raise HTTPException(400, "can't read that playlist — duplicate it into your own "
+                                         "Spotify first, then paste the link of your copy")
+            raise
+        for entry in entries:
+            keep_entry(entry)
+        if not found:
+            raise HTTPException(400, "that playlist has no songs the game can play")
     if parsed["tracks"]:
         for raw in sp.tracks_by_ids(parsed["tracks"][:limit]):
             keep(raw)

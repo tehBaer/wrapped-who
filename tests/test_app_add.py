@@ -96,12 +96,40 @@ def test_same_name_again_replaces_not_appends_and_resets_rounds(client):
     assert g["rounds"] == [] and g["cursor"] == 0
 
 
-def test_playlist_link_alone_is_refused_with_a_reason_and_no_call(client):
+def test_own_playlist_link_gives_its_first_songs_in_order(client):
+    # The host duplicates a friend's Top Songs playlist into his own account
+    # and pastes the link of the copy: his own playlists can be read.
     c, fake = client
-    r = c.post("/api/players/add", json={"name": "Kari", "text": f"https://open.spotify.com/playlist/{PL}"})
+    fake.items = ([{"item": raw(f"t{n:021d}", f"Song {n}")} for n in range(1, 13)]
+                  + [{"is_local": True, "item": {"name": "local file"}}])
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"https://open.spotify.com/playlist/{PL}?si=x"})
+    assert r.status_code == 200
+    tracks = appmod.store.game()["players"]["paste:kari"]["tracks"]
+    assert [t["title"] for t in tracks] == [f"Song {n}" for n in range(1, 11)]   # top 10, ranked order
+    assert r.json()["added"]["found"] == 10
+    assert fake.calls == [("playlist_items", PL)]
+
+
+def test_someone_elses_playlist_says_to_duplicate_it_first(client):
+    from wrapped_who.spotify import SpotifyError
+    c, fake = client
+
+    def refused(playlist_id, max_pages=5):
+        fake.calls.append(("playlist_items", playlist_id))
+        raise SpotifyError(403, "Forbidden")
+    fake.playlist_items = refused
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:playlist:{PL}"})
     assert r.status_code == 400
-    assert "playlist" in r.json()["detail"].lower()
-    assert fake.calls == []
+    assert "duplicate" in r.json()["detail"].lower()
+    assert "paste:kari" not in appmod.store.game()["players"]
+
+
+def test_empty_playlist_is_refused(client):
+    c, fake = client
+    fake.items = [{"is_local": True, "item": {"name": "local file"}}]
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:playlist:{PL}"})
+    assert r.status_code == 400
+    assert "paste:kari" not in appmod.store.game()["players"]
 
 
 def test_blank_name_or_nothing_to_add_is_refused(client):

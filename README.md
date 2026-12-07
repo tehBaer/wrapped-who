@@ -11,6 +11,11 @@ screen or on their own phones.
    own. Copy the link to your friends; each adds their Wrapped top songs.
 3. **Read playlist** — the roster fills in, grouped by who added what.
    Rename anyone whose Spotify name is cryptic.
+   Or skip the shared playlist: **Add a friend** with the link of a
+   playlist *you* own — e.g. their Your Top Songs 2026 duplicated into your
+   account — and the game takes its first 10 songs. Spotify won't let the
+   app read other people's playlists, so paste your copy, not theirs. Song
+   links or titles, one per line, work too.
 4. **Start game** — pick a mode:
    - **One screen**: a song plays on your active Spotify device. Everyone
      looks at your phone (or a TV), agrees on a name, and you tap it. The
