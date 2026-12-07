@@ -12,6 +12,7 @@ let inflight = false; // one poll fetch at a time
 let polling = 0;
 let lastHtml = null;  // what #app shows; an identical render is skipped
 let guestsOpen = false; // the Guests panel on own-phones round and reveal screens
+let songCount = 10;     // songs per friend in Add a friend; kept for the next friend
 
 // The poll gives up after 8 s, so a hung one can't freeze the screen. Actions
 // may legitimately take longer (Spotify calls are paced to 12 a minute and
@@ -157,6 +158,8 @@ function setupHtml(st, isBusy) {
   const add = `<div class="card"><h2>Add a friend</h2>
     <input type="text" id="friend-name" placeholder="Their name" autocomplete="off">
     <textarea id="friend-text" rows="5" placeholder="Paste the link of your copy of their playlist — or their songs, one per line (links or titles)"></textarea>
+    <label class="muted" for="friend-count">Songs each (from the top)</label>
+    <input type="number" id="friend-count" min="1" max="100" step="1" inputmode="numeric" value="${songCount}">
     <button class="primary" data-action="add" ${isBusy ? "disabled" : ""}>Add their songs</button>
     <p class="muted">Links are exact. Titles are searched, about a call each — a minute per friend.</p>${summary}</div>`;
   const ready = ids.filter((u) => g.players[u].tracks.length).length >= 2 && !isBusy;
@@ -536,7 +539,9 @@ const actions = {
     const text = (document.getElementById("friend-text") || {}).value || "";
     if (!name) { toast = "Whose songs are these? Type their name."; render(); return; }
     if (!text.trim()) { toast = "Paste their songs first."; render(); return; }
-    const r = await api("POST", "/api/players/add", { name, text });
+    const asked = parseInt((document.getElementById("friend-count") || {}).value, 10);
+    songCount = Math.max(1, Math.min(100, Number.isFinite(asked) ? asked : 10));
+    const r = await api("POST", "/api/players/add", { name, text, limit: songCount });
     if (r) {
       // Added: clear the box for the next friend. (On failure the fields
       // survive the re-render — ten typed lines are not lost to a 429.)

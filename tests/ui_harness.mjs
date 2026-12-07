@@ -320,6 +320,23 @@ const added = screenHtml({ ...base, game: roster, added: { name: "Kari <b>", key
 check("A3 added summary names, counts, lists misses, escaped", added.includes("Kari &lt;b&gt; · 9 found") && added.includes("not found: Voodoo Chile") && !added.includes("Kari <b>"));
 check("A4 no summary without an add", !setupA.includes("found"));
 check("A5 setup still ends with Start", setupA.lastIndexOf('data-action="start"') > setupA.lastIndexOf('data-action="add"'));
+check("A6 a Songs field, 10 by default, 1 to 100", /id="friend-count"[^>]*type="number"|type="number"[^>]*id="friend-count"/.test(setupA)
+  && /id="friend-count"[^>]*value="10"/.test(setupA) && /id="friend-count"[^>]*min="1"/.test(setupA) && /id="friend-count"[^>]*max="100"/.test(setupA));
+{
+  // The chosen count goes to the server as limit, and stays for the next friend.
+  const t = bootHost();
+  const fields = { "friend-name": { value: "Kari" }, "friend-text": { value: "spotify:playlist:p1" }, "friend-count": { value: "25" } };
+  t.lc.document.getElementById = (id) => (id === "app" ? t.app : fields[id] || null);
+  const p = vm.runInContext("actions.add()", t.lc); await settle();
+  const sent = JSON.parse(t.calls[0].opts.body);
+  check("A7 Add sends the chosen count as limit", sent.limit === 25 && sent.name === "Kari");
+  t.calls[0].resolve({ ok: true, status: 200, json: async () => ({ ...base, game: roster }) }); await p; await settle();
+  check("A7 the count stays for the next friend", /id="friend-count"[^>]*value="25"/.test(t.app.innerHTML));
+  fields["friend-name"].value = "Ola"; fields["friend-text"].value = "spotify:playlist:p2";
+  fields["friend-count"].value = "500";
+  vm.runInContext("actions.add()", t.lc); await settle();
+  check("A8 a count past 100 is sent as 100", JSON.parse(t.calls[1].opts.body).limit === 100);
+}
 
 // C: css — every button rule's touch target is at least 56px tall (Skip and
 // Pause are tapped every round; a sub-56px rule here is a real defect, not a

@@ -13,7 +13,7 @@ screen or on their own phones.
    Rename anyone whose Spotify name is cryptic.
    Or skip the shared playlist: **Add a friend** with the link of a
    playlist *you* own — e.g. their Your Top Songs 2026 duplicated into your
-   account — and the game takes its first 10 songs. Spotify won't let the
+   account — and the game takes its first 10 songs (change "Songs each", up to 100). Spotify won't let the
    app read other people's playlists, so paste your copy, not theirs. Song
    links or titles, one per line, work too.
 4. **Start game** — pick a mode:
