@@ -2,7 +2,9 @@
 from one object; every Spotify-touching route reports the budget it left.
 
 Runs as one process under a systemd user unit, loopback only; tailscale
-serve puts TLS in front of it on :10805.
+serve puts TLS in front of it on :10805. With `WRAPPED_WHO_GUEST_PORT` set,
+the same process also listens on that port (8806) for the public guest app;
+`root` picks the app by the port a connection arrived on, never a header.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import logging
 import os
 import random
 import re
+import socket
 import time
 from typing import Literal
 
@@ -24,6 +27,7 @@ from pydantic import BaseModel
 
 from . import game as g
 from . import guests
+from .guest_app import guest_app
 from .spotify import DAILY_CAP, REDIRECT_URI, AuthNeeded, Cooldown, Spotify, SpotifyError
 from .store import GAME_LOCK, Store
 
@@ -34,6 +38,9 @@ CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9]{32}$")
 
 GUEST_ORIGIN = os.environ.get("WRAPPED_WHO_GUEST_ORIGIN",
                               "https://mbp.tail916fc5.ts.net:8443/guess").rstrip("/")
+
+_guest_port = os.environ.get("WRAPPED_WHO_GUEST_PORT", "").strip()
+GUEST_PORT: int | None = int(_guest_port) if _guest_port else None
 
 store = Store()
 sp = Spotify(store)
@@ -684,9 +691,31 @@ def index():
     return FileResponse(os.path.join(STATIC, "index.html"))
 
 
+async def root(scope, receive, send):
+    """ASGI entry for both sockets. A connection that arrived on the guest
+    port gets the guest app and nothing else; everything else (and lifespan)
+    gets the host app. The port comes from the socket, not from any header."""
+    server = scope.get("server") or (None, None)
+    if scope["type"] != "lifespan" and GUEST_PORT is not None and server[1] == GUEST_PORT:
+        await guest_app(scope, receive, send)
+    else:
+        await app(scope, receive, send)
+
+
+def _listen(host: str, port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    sock.set_inheritable(True)
+    return sock
+
+
 def main() -> None:
-    uvicorn.run(
-        "wrapped_who.app:app",
-        host=os.environ.get("WRAPPED_WHO_HOST", "127.0.0.1"),
-        port=int(os.environ.get("WRAPPED_WHO_PORT", "8805")),
-    )
+    host_port = int(os.environ.get("WRAPPED_WHO_PORT", "8805"))
+    if GUEST_PORT is not None and GUEST_PORT == host_port:
+        raise SystemExit("WRAPPED_WHO_GUEST_PORT must differ from the host port")
+    socks = [_listen(os.environ.get("WRAPPED_WHO_HOST", "127.0.0.1"), host_port)]
+    if GUEST_PORT is not None:
+        # Loopback only: Funnel's /guess mount is the one way in from outside.
+        socks.append(_listen("127.0.0.1", GUEST_PORT))
+    uvicorn.Server(uvicorn.Config(root)).run(sockets=socks)
