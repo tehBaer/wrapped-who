@@ -14,6 +14,14 @@ let lastHtml = null;  // what #app shows; an identical render is skipped
 let guestsOpen = false; // the Guests panel on own-phones round and reveal screens
 let restartArmed = false; // Restart mid-game takes two taps; the first arms it for 4 s
 let restartTimer = 0;
+// Auto (own phones): when everyone has guessed, this page taps Reveal for the
+// host, and AUTO_NEXT_MS later Next. It runs here, on the host's own open page,
+// never on the server: no Spotify call happens without this page asking.
+let autoOn = (() => { try { return localStorage.getItem("gw_auto") === "1"; } catch (e) { return false; } })();
+let autoRevealedFor = -1;   // the round Auto last revealed (one try per round)
+let autoNextFor = -1;       // the round whose Next is scheduled
+let autoTimer = 0;
+const AUTO_NEXT_MS = 10000;
 const SONG_STEPS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 40, 50, 75, 100];
 
 // The poll gives up after 8 s, so a hung one can't freeze the screen. Actions
@@ -37,6 +45,10 @@ function songsPicker(g, dis) {
     <select id="songs-each" ${dis}>${steps.map((k) =>
       `<option value="${k}"${k === n ? " selected" : ""}>${k}</option>`).join("")}</select>
     <p class="muted">From the top of each list${most && most < n ? ` — the longest has ${most}` : ""}.</p>`;
+}
+
+function autoToggle(isBusy, ui) {
+  return `<button class="small" data-action="auto" aria-pressed="${ui.autoOn ? "true" : "false"}" ${isBusy ? "disabled" : ""}>Auto: ${ui.autoOn ? "on" : "off"}</button>`;
 }
 
 function restartButton(isBusy, ui) {
@@ -295,7 +307,13 @@ function roundHtml(st, isBusy, ui) {
   // includes owners' decoys, and the buttons are the same every round.
   let names = "", count = "", reveal = "";
   if (ownPhones(g)) {
-    if (st.guessed) count = `<div class="counter">${st.guessed.guessed} of ${st.guessed.of} have guessed</div>`;
+    if (st.guessed) {
+      const q = st.guessed;
+      // Everyone in: say so plainly, so the host knows to Reveal.
+      count = q.of > 0 && q.guessed >= q.of
+        ? `<div class="counter ready">Everyone has guessed — ready to reveal</div>`
+        : `<div class="counter">${q.guessed} of ${q.of} have guessed</div>`;
+    }
     if (g.host_player && g.players[g.host_player]) {
       const mine = (rnd.guesses || {})[g.host_player];
       names = `<div class="names">${byName(g, answerIds(g)).map((c) =>
@@ -319,6 +337,8 @@ function roundHtml(st, isBusy, ui) {
     <div class="row"><button class="small" data-action="skip" ${isBusy ? "disabled" : ""}>Skip</button>
     <button class="small" data-action="pause" ${isBusy ? "disabled" : ""}>Pause</button>
     ${restartButton(isBusy, ui)}</div>
+    ${ownPhones(g) ? `<div class="row">${autoToggle(isBusy, ui)}</div>
+    <p class="muted">${ui.autoOn ? "Reveals when everyone has guessed, and plays the next song 10 seconds later." : "Auto reveals when everyone has guessed, then moves on by itself."}</p>` : ""}
   </div>${panel}`;
 }
 
@@ -350,7 +370,8 @@ function revealHtml(st, isBusy, ui) {
     <div><div class="title">${esc(t.title)}</div><div class="muted">${esc(t.artists.join(", "))}</div></div>
     ${verdict}${after}
     <button class="primary huge" data-action="next" ${isBusy ? "disabled" : ""}>${g.cursor + 1 >= g.rounds.length ? "Finish" : "Next"}</button>
-    <div class="row">${restartButton(isBusy, ui)}</div>
+    <div class="row">${restartButton(isBusy, ui)}${ownPhones(g) ? autoToggle(isBusy, ui) : ""}</div>
+    ${ownPhones(g) && ui.autoOn ? `<p class="muted">Next song in a few seconds.</p>` : ""}
   </div>${panel}`;
 }
 
@@ -380,7 +401,7 @@ function doneHtml(st, isBusy) {
 
 // ui: {guestsOpen}; defaults to the module state.
 function screenHtml(st, isBusy, ui) {
-  ui = ui || { guestsOpen, restartArmed };
+  ui = ui || { guestsOpen, restartArmed, autoOn };
   const screen = screenFor(st);
   const body = { login: loginHtml, setup: setupHtml, lobby: lobbyHtml, round: roundHtml, reveal: revealHtml, done: doneHtml }[screen](st, isBusy, ui);
   const banner = st.banner ? `<div class="banner">${esc(st.banner)}</div>` : "";
@@ -411,6 +432,7 @@ function render() {
   if (picking) return;
   const html = screenHtml(state, busy);
   if (!sameScreen(html, lastHtml)) paint(html);
+  autoStep();
   clearInterval(tick);
   if (screenFor(state) === "round" && state.game.started_at) {
     tick = setInterval(() => {
@@ -444,6 +466,32 @@ function paint(html) {
     if (el && el.setSelectionRange && focused.from != null) el.setSelectionRange(focused.from, focused.to);
   }
   if (keep["client-id"]) setCidHint(keep["client-id"].trim());
+}
+
+// Auto's two steps, checked after every render (the lobby/round poll renders
+// every 2 s). Reveal once everyone has guessed and the song is playing; on
+// the reveal, Next AUTO_NEXT_MS later if the same round is still on screen.
+function autoStep() {
+  if (!autoOn || !state || !state.game || !ownPhones(state.game)) return;
+  const g = state.game, screen = screenFor(state), cursor = g.cursor;
+  if (screen === "round") {
+    const q = state.guessed;
+    const all = q && q.of > 0 && q.guessed >= q.of;
+    if (all && g.started_at && !busy && autoRevealedFor !== cursor) {
+      autoRevealedFor = cursor;
+      actions.reveal();
+    }
+  } else if (screen === "reveal" && autoNextFor !== cursor) {
+    autoNextFor = cursor;
+    clearTimeout(autoTimer);
+    const fire = () => {
+      autoTimer = 0;
+      if (!autoOn || !state || screenFor(state) !== "reveal" || state.game.cursor !== cursor) return;
+      if (busy) { autoTimer = setTimeout(fire, 1000); return; }   // a tap is running: try again shortly
+      actions.next();
+    };
+    autoTimer = setTimeout(fire, AUTO_NEXT_MS);
+  }
 }
 
 // Poll only where something can change without a tap on this phone: the
@@ -604,6 +652,13 @@ const actions = {
   pause: () => api("POST", "/api/game/pause"),
   again: () => api("POST", "/api/game/again"),
   "free-all": () => api("DELETE", "/api/game/devices"),
+  auto: () => {
+    autoOn = !autoOn;
+    try { localStorage.setItem("gw_auto", autoOn ? "1" : "0"); } catch (e) { /* private mode: on for this visit */ }
+    if (!autoOn) { clearTimeout(autoTimer); autoTimer = 0; }
+    autoRevealedFor = autoNextFor = -1;   // turning it on acts on the round as it stands
+    render();
+  },
   restart: (btn) => {
     // Mid-game a stray tap would throw the scores away: the first tap arms it.
     if (btn.dataset.now || restartArmed) {

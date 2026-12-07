@@ -51,6 +51,9 @@ screen or on their own phones.
 - **Restart** (under each round; tap twice) throws the run away: scores
   gone, back to the lobby with the phones still joined, music paused. On
   the end screen, **Back to the lobby** does the same in one tap.
+- When everyone has guessed, the host page says so in green. **Auto**
+  (under each round, remembered on that phone) then taps Reveal for you and
+  Next 10 seconds later. It runs on the host's open page, so keep it open.
 - **Free all names** (in the lobby and under **Guests**) sends every phone
   back to "Who are you?", so everyone picks again.
 

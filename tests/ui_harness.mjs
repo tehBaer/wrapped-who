@@ -371,6 +371,51 @@ check("A6 setup: a songs-each picker showing the game's number, 1 to 100",
   check("S2 host reveal: Scores heading and all seven players", h.includes(">Scores<") && (h.match(/<li>P\d/g) || []).length === 7);
 }
 
+// U: "everyone has guessed" and Auto (2026-12-07)
+{
+  const rs = (q, extra) => ({ ...base, game: { ...running, host_player: "host", ...(extra || {}) }, guessed: q,
+    scores: [], results: [] });
+  const ready = screenHtml(rs({ guessed: 3, of: 3 }), false);
+  check("U1 everyone in: the host sees it plainly", ready.includes('class="counter ready"') && ready.includes("Everyone has guessed"));
+  check("U1 not everyone: the count", screenHtml(rs({ guessed: 2, of: 3 }), false).includes("2 of 3 have guessed"));
+  const off = screenHtml(rs({ guessed: 0, of: 3 }), false, { guestsOpen: false, restartArmed: false, autoOn: false });
+  check("U2 own phones: an Auto toggle, off", off.includes('data-action="auto" aria-pressed="false"') && off.includes("Auto: off"));
+  const one = screenHtml({ ...rs({ guessed: 0, of: 0 }), game: { ...running, mode: "one_screen" } }, false);
+  check("U2 one screen: no Auto", !one.includes('data-action="auto"'));
+
+  // Auto reveals once everyone has guessed, then Next 10 s later.
+  const t = bootHost();
+  vm.runInContext("autoOn = true", t.lc);
+  vm.runInContext("state = " + JSON.stringify(rs({ guessed: 2, of: 3 })), t.lc);
+  vm.runInContext("render()", t.lc); await settle();
+  check("U3 not everyone yet: nothing sent", t.calls.length === 0);
+  vm.runInContext("state = " + JSON.stringify(rs({ guessed: 3, of: 3 })), t.lc);
+  vm.runInContext("render()", t.lc); await settle();
+  check("U3 everyone: Auto taps Reveal", t.calls.length === 1 && t.calls[0].url === "/api/game/reveal");
+  t.calls[0].resolve({ ok: true, status: 200, json: async () => rs(null, { revealed: true }) }); await settle(); await settle();
+  const nextTimer = t.live().find((x) => x.ms === 10000);
+  check("U4 on the reveal: Next is scheduled 10 s out", !!nextTimer && t.calls.length === 1);
+  nextTimer.live = false; nextTimer.f(); await settle();
+  check("U4 then Auto taps Next", t.calls.length === 2 && t.calls[1].url === "/api/game/next");
+
+  const u = bootHost();
+  vm.runInContext("state = " + JSON.stringify(rs({ guessed: 3, of: 3 })), u.lc);
+  vm.runInContext("render()", u.lc); await settle();
+  check("U5 Auto off: everyone in, nothing sent", u.calls.length === 0);
+  const v = bootHost();
+  vm.runInContext("autoOn = true", v.lc);
+  vm.runInContext("state = " + JSON.stringify(rs({ guessed: 3, of: 3 }, { started_at: null })), v.lc);
+  vm.runInContext("render()", v.lc); await settle();
+  check("U6 no reveal while the song isn't playing", v.calls.length === 0);
+  const w = bootHost();
+  vm.runInContext("autoOn = true", w.lc);
+  vm.runInContext("state = " + JSON.stringify(rs(null, { revealed: true })), w.lc);
+  vm.runInContext("render()", w.lc); await settle();
+  vm.runInContext("actions.auto()", w.lc);                     // turned off before the 10 s
+  check("U7 turning Auto off cancels the scheduled Next", vm.runInContext("autoTimer", w.lc) === 0
+    && vm.runInContext("autoOn", w.lc) === false);
+}
+
 // R: restart, free all names (2026-12-07)
 {
   const roundSt = { ...base, game: { ...running, host_player: "host" }, guessed: { guessed: 0, of: 2 } };
