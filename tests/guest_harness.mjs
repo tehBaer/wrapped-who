@@ -80,6 +80,9 @@ check("G4 top scores exact lines in order",
   v.includes('<li>Kari <span class="muted">3</span></li><li>Anna <span class="muted">1</span></li>'));
 check("G4 missing song does not throw", typeof guestHtml({ ...reveal, song: null }) === "string");
 check("G4 two owners", guestHtml({ ...reveal, owners: ["Ola", "Per"] }).includes("It was Ola and Per"));
+const gone = guestHtml({ ...reveal, owners: [] });
+check("G4 every owner left: a sensible line, not a bare It was",
+  gone.includes("It was someone who left the game") && !/It was\s*</.test(gone));
 
 // G5 done
 const d = guestHtml(done);
@@ -121,18 +124,24 @@ function boot() {
   const app = { _h: "", sets: 0, get innerHTML() { return this._h; }, set innerHTML(x) { this._h = x; this.sets++; } };
   const calls = [];
   const timers = [];
+  const timeouts = [];
   const lc = {
     document: { getElementById: (id) => (id === "app" ? app : null), addEventListener() {},
       visibilityState: "visible", activeElement: null },
     window: { addEventListener() {} },
+    // Never settles on its own (a reply() settles it), and ignores the abort signal.
     fetch: (url, opts) => new Promise((resolve) => calls.push({ url, opts, resolve })),
     setInterval: (f) => { timers.push(f); return timers.length; },
     clearInterval: (id) => { if (id) timers[id - 1] = null; },
-    setTimeout: () => 0, console,
+    setTimeout: (f, ms) => { timeouts.push({ f, ms, live: true }); return timeouts.length; },
+    clearTimeout: (id) => { if (id) timeouts[id - 1].live = false; },
+    AbortController, console,
   };
   vm.createContext(lc);
   vm.runInContext(src, lc);
-  return { lc, app, calls, timers };
+  // Fire every pending timeout of `ms` (the clock reaching it).
+  const fire = (ms) => { for (const t of timeouts) if (t.live && t.ms === ms) { t.live = false; t.f(); } };
+  return { lc, app, calls, timers, timeouts, fire };
 }
 const reply = (c, status, body) => c.resolve({ ok: status < 300, status, json: async () => {
   if (body === undefined) throw new Error("empty body"); return body; } });
@@ -187,6 +196,33 @@ const viewA = { ...round, my_guess: null };
   vm.runInContext('toast = "old"', t.lc);
   const p3 = vm.runInContext("poll()", t.lc); reply(t.calls[3], 200, { ...viewA, round: 8 }); await p3;
   check("L5 toast clears on round change", !t.app.innerHTML.includes("old") && t.app.innerHTML.includes("Round 8"));
+}
+
+{ // T: a fetch that never answers is given up after ~8 s, as a network error
+  const t = boot();
+  const p0 = vm.runInContext("poll()", t.lc); reply(t.calls[0], 200, viewA); await p0;
+  const g = vm.runInContext('actions.guess({dataset:{pick:"o"}})', t.lc); await tick();
+  check("T1 a hung guess keeps the buttons disabled meanwhile",
+    vm.runInContext("busy", t.lc) === true && /data-action="guess"[^>]*disabled/.test(t.app.innerHTML));
+  const pending = t.timeouts.filter((x) => x.live).map((x) => x.ms);
+  check("T1 the request has a timeout of about 8 s", pending.length === 1 && pending[0] >= 5000 && pending[0] <= 10000);
+  check("T1 the fetch carries an abort signal", !!(t.calls[1].opts && t.calls[1].opts.signal));
+  t.fire(pending[0]); await g; await tick();
+  check("T1 after the timeout: not busy, network error, buttons usable",
+    vm.runInContext("busy", t.lc) === false && t.app.innerHTML.includes("network error")
+    && !/data-action="guess"[^>]*disabled/.test(t.app.innerHTML));
+  check("T1 the fetch was aborted", t.calls[1].opts.signal.aborted === true);
+  const p1 = vm.runInContext("poll()", t.lc); await tick();
+  check("T2 a hung poll holds the next one off meanwhile",
+    vm.runInContext("inflight", t.lc) === true && (vm.runInContext("poll()", t.lc), t.calls.length === 3));
+  t.fire(8000); await p1; await tick();
+  check("T2 after the timeout the poll is free again and the view stays",
+    vm.runInContext("inflight", t.lc) === false && t.app.innerHTML.includes("Round 7")
+    && !t.app.innerHTML.includes("ended"));
+  const p2 = vm.runInContext("poll()", t.lc); await tick();
+  check("T2 the next poll goes out", t.calls.length === 4);
+  reply(t.calls[3], 200, viewA); await p2;
+  check("T3 an answered request clears its timer", t.timeouts.every((x) => !x.live));
 }
 
 console.log(failures ? `${failures} failing` : "all checks passed");

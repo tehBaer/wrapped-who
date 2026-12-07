@@ -19,7 +19,8 @@ screen or on their own phones.
    - **Own phones**: a lobby opens first, with a QR code and a link (Copy /
      Share). Guests open it on their own phones, pick their name (or "I'm
      not on the list" and type one), and wait. Tap your own name under
-     "I am:" to play from your phone too. When the room is in, tap **Play**.
+     "I am:" to play from your phone too. When the room is in, tap **Play**
+     (or **Back** to the setup; the link and the joined phones stay).
      Each round, everyone taps a guess on their own phone ("5 of 7 have
      guessed" shows live); you **Reveal**, everyone sees who it was, who got
      it right and the top scores, then **Next**.
@@ -29,10 +30,13 @@ screen or on their own phones.
 - One point per right guess. A guess on your own song doesn't count, and
   your phone looks the same as everyone's, so nobody can tell it's yours.
 - One phone per name. If someone switches phones, tap **Free** next to
-  their name in the lobby (or the roster) and they join again.
-- Late joiners can come in at any round.
+  their name in the lobby, the roster, or under **Guests** during the game,
+  and they join again.
+- Late joiners can come in at any round: **Guests** on the round and reveal
+  screens shows the QR code and the link again.
 - The guest link works only while the game runs: it ends at **New game**,
-  when you switch to one screen, and after 3 hours with nobody using it.
+  when you switch to one screen, after 3 hours with nobody using it, and
+  in any case 12 hours after it was made.
   The host page then says so and offers **New link**.
 - **Play again** keeps the players and resets the scores.
 

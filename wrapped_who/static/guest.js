@@ -10,6 +10,10 @@ let toast = "";
 let seq = 0;              // bumped by every action; a poll started before it is stale
 let polling = 0;
 
+// A request that hasn't answered in 8 s counts as a network error, so a hung
+// POST can't leave the buttons disabled or a hung poll freeze the screen.
+const FETCH_TIMEOUT_MS = 8000;
+
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -54,7 +58,8 @@ function revealHtml(v) {
   const cover = song && song.cover ? `<img class="cover" src="${esc(song.cover)}" alt="">` : `<div class="cover"></div>`;
   const info = song
     ? `<div><div class="title">${esc(song.title)}</div><div class="muted">${esc((song.artists || []).join(", "))}</div></div>` : "";
-  const owners = v.owners.map(esc).join(" and ");
+  // Every owner may have been removed from the game since the round was built.
+  const owners = (v.owners || []).length ? v.owners.map(esc).join(" and ") : "someone who left the game";
   const results = v.results.map((r) =>
     `<li>${esc(r.name)} <span class="muted">${esc(RESULT[r.result] || "")}</span></li>`).join("");
   return `<div class="card round">
@@ -126,18 +131,31 @@ function ended() {
   render();
 }
 
+// `work(signal)` raced against FETCH_TIMEOUT_MS: past it the fetch is aborted
+// and the promise rejects, even if the fetch ignores the signal.
+function timed(work) {
+  const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+  let timer = 0;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => { if (ctrl) ctrl.abort(); reject(new Error("timeout")); }, FETCH_TIMEOUT_MS);
+  });
+  return Promise.race([work(ctrl ? ctrl.signal : undefined), late]).finally(() => clearTimeout(timer));
+}
+
+const EMPTY_BODY = [404, 413, 429];
+
 // Returns the view, or null. 404, 413 and 429 carry an empty body, so the
 // body is only parsed for other statuses (and a parse failure is caught).
 async function call(method, path, body, opts) {
   const isPoll = !!(opts && opts.poll);
   const mine = isPoll ? seq : ++seq;
   try {
-    const r = await fetch(path, { method, headers: { "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined });
+    const { r, data } = await timed((signal) => fetch(path, { method, headers: { "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined, signal })
+      .then(async (r) => ({ r, data: EMPTY_BODY.includes(r.status) ? null : await r.json().catch(() => ({})) })));
     if (r.status === 404) { ended(); return null; }
     if (r.status === 429) { if (!isPoll) toast = "Too busy — try again in a moment"; return null; }
     if (r.status === 413) { if (!isPoll) toast = "That didn't go through — try again."; return null; }
-    const data = await r.json().catch(() => ({}));
     if (!r.ok) { if (!isPoll) toast = data.detail || `error ${r.status}`; return null; }
     if (mine !== seq) return null;                  // a newer action overtook this poll
     return data;

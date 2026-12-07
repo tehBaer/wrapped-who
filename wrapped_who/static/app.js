@@ -11,6 +11,14 @@ let seq = 0;          // bumped by every action; a poll started before it is sta
 let inflight = false; // one poll fetch at a time
 let polling = 0;
 let lastHtml = null;  // what #app shows; an identical render is skipped
+let guestsOpen = false; // the Guests panel on own-phones round and reveal screens
+
+// The poll gives up after 8 s, so a hung one can't freeze the screen. Actions
+// may legitimately take longer (Spotify calls are paced to 12 a minute and
+// may wait out the window), so they get a long ceiling that only frees the
+// buttons from a request that will never answer.
+const POLL_TIMEOUT_MS = 8000;
+const ACTION_TIMEOUT_MS = 150000;
 
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -52,8 +60,14 @@ function byName(g, ids) {
     .sort((a, b) => a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0);
 }
 
+// Owners still in the game; every one of them may have been removed since.
 function ownerList(g, rnd) {
-  return rnd.owners.map((u) => g.players[u] ? g.players[u].name : u);
+  return rnd.owners.filter((u) => g.players[u]).map((u) => g.players[u].name);
+}
+
+function ownersHtml(owners) {
+  return owners.length ? owners.map((o) => `<div class="owner-name">${esc(o)}</div>`).join("")
+    : `<div class="owner-name">someone who left the game</div>`;
 }
 
 function scoreList(scores) {
@@ -62,6 +76,9 @@ function scoreList(scores) {
 }
 
 function rightOf(gs) { return `${gs.right} of ${gs.played} right`; }
+
+// A game saved before modes existed has mode null; it plays as one screen.
+function oneScreen(g) { return !ownPhones(g); }
 
 function endedCard(isBusy) {
   return `<div class="card"><p class="error">The guest link has ended.</p>
@@ -152,14 +169,18 @@ function setupHtml(st, isBusy) {
   return playlist + roster + add + start;
 }
 
+function linkHtml(link, dis) {
+  return `<img class="qr" src="${qrSrc(link)}" alt="QR code for the guest link">
+        <p class="link">${esc(link)}</p>
+        <button data-action="copy-guest" ${dis}>Copy / Share link</button>`;
+}
+
 function lobbyHtml(st, isBusy) {
   const g = st.game;
   const dis = isBusy ? "disabled" : "";
   const join = st.guest_link
     ? `<div class="card round"><h2>Join on your phones</h2>
-        <img class="qr" src="${qrSrc(st.guest_link)}" alt="QR code for the guest link">
-        <p class="link">${esc(st.guest_link)}</p>
-        <button data-action="copy-guest" ${dis}>Copy / Share link</button></div>`
+        ${linkHtml(st.guest_link, dis)}</div>`
     : st.guest_link_ended ? endedCard(isBusy) : "";
   const held = heldIds(g);
   const rows = byName(g, Object.keys(g.players)).map((c) => {
@@ -178,7 +199,9 @@ function lobbyHtml(st, isBusy) {
   return `${join}${people}${me}
     <button class="primary huge" data-action="start" data-mode="own_phones" ${dis}>Play</button>
     <button data-action="start" data-mode="one_screen" ${dis}>One screen instead</button>
-    <p class="muted">Ends the guest link and starts the music.</p>`;
+    <p class="muted">Ends the guest link and starts the music.</p>
+    <button data-action="back" ${dis}>Back</button>
+    <p class="muted">Back to the setup; the link and the joined phones stay.</p>`;
 }
 
 // The QR's URL changes with the link (a short hash, never the key itself),
@@ -192,12 +215,30 @@ function qrSrc(link) {
   return `/api/guest/qr.svg?k=${h.toString(16)}`;
 }
 
+// Own phones, during the game: the link for a late joiner and Free for a
+// phone that died. Built only from the link and the names phones hold, never
+// from the round, so it is the same on every song (owner parity). An ended
+// link shows its New link card above the round; New link opens this panel.
+function guestsPanel(st, isBusy, ui) {
+  const g = st.game;
+  const dis = isBusy ? "disabled" : "";
+  const toggle = `<button data-action="guests" aria-expanded="${ui.guestsOpen ? "true" : "false"}">${ui.guestsOpen ? "Hide guests" : "Guests"}</button>`;
+  if (!ui.guestsOpen) return toggle;
+  const link = st.guest_link ? linkHtml(st.guest_link, dis) : `<p class="muted">The guest link has ended.</p>`;
+  const held = byName(g, heldIds(g).filter((id) => g.players[id]));
+  const rows = held.map((c) => `<div class="player"><span>${esc(c.name)}</span><span class="muted">on a phone</span>
+      <button class="small" data-action="free" data-id="${esc(c.id)}" ${dis}>Free</button></div>`).join("");
+  return `<div class="card"><h2>Guests</h2>${link}
+    ${rows ? `<div class="roster">${rows}</div>` : `<p class="muted">No phones have joined yet.</p>`}
+    <p class="muted">Free a name when someone switches phones; they join again from the link.</p></div>${toggle}`;
+}
+
 function fmtAgo(ts) {
   const m = Math.round((Date.now() / 1000 - ts) / 60);
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
 }
 
-function roundHtml(st, isBusy) {
+function roundHtml(st, isBusy, ui) {
   const g = st.game;
   const n = g.cursor + 1;
   let trouble = "";
@@ -240,6 +281,7 @@ function roundHtml(st, isBusy) {
       `<button data-action="pick" data-pick="${esc(c.id)}" ${dis}>${esc(c.name)}</button>`).join("")}</div>`;
   }
   const ended = ownPhones(g) && st.guest_link_ended ? endedCard(isBusy) : "";
+  const panel = ownPhones(g) ? guestsPanel(st, isBusy, ui) : "";
   return `${trouble}${ended}<div class="card round">
     <div class="counter">Round ${n} of ${g.rounds.length}</div>${count}
     <svg class="qmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -249,16 +291,16 @@ function roundHtml(st, isBusy) {
     ${names}${reveal}
     <div class="row"><button class="small" data-action="skip" ${isBusy ? "disabled" : ""}>Skip</button>
     <button class="small" data-action="pause" ${isBusy ? "disabled" : ""}>Pause</button></div>
-  </div>`;
+  </div>${panel}`;
 }
 
-function revealHtml(st, isBusy) {
+function revealHtml(st, isBusy, ui) {
   const g = st.game;
   const rnd = g.rounds[g.cursor];
   const t = trackFor(g, rnd);
   const owners = ownerList(g, rnd);
   const cover = t.cover ? `<img class="cover" src="${esc(t.cover)}" alt="">` : `<div class="cover"></div>`;
-  const who = `${owners.map((o) => `<div class="owner-name">${esc(o)}</div>`).join("")}`;
+  const who = ownersHtml(owners);
   let verdict, after = "";
   if (ownPhones(g)) {
     verdict = `<div><div class="owner-label">${owners.length > 1 ? "Their song" : "Whose song"}</div>${who}</div>`;
@@ -270,16 +312,17 @@ function revealHtml(st, isBusy) {
     verdict = right
       ? `<div><div class="verdict">Right!</div>${who}</div>`
       : `<div><div class="owner-label">It was</div>${who}</div>`;
-    if (g.mode === "one_screen" && st.group_score) after = `<div class="muted">${rightOf(st.group_score)}</div>`;
+    if (st.group_score) after = `<div class="muted">${rightOf(st.group_score)}</div>`;
   }
   const ended = ownPhones(g) && st.guest_link_ended ? endedCard(isBusy) : "";
+  const panel = ownPhones(g) ? guestsPanel(st, isBusy, ui) : "";
   return `${ended}<div class="card round">
     <div class="counter">Round ${g.cursor + 1} of ${g.rounds.length}</div>
     ${cover}
     <div><div class="title">${esc(t.title)}</div><div class="muted">${esc(t.artists.join(", "))}</div></div>
     ${verdict}${after}
     <button class="primary huge" data-action="next" ${isBusy ? "disabled" : ""}>${g.cursor + 1 >= g.rounds.length ? "Finish" : "Next"}</button>
-  </div>`;
+  </div>${panel}`;
 }
 
 const RESULT = { right: "right", wrong: "wrong", own: "their song", none: "no guess" };
@@ -298,15 +341,17 @@ function doneHtml(st, isBusy) {
   const skippedHtml = skipped.length ? `<div class="group"><h3 class="muted">not played</h3><ul>${skipped.map(line).join("")}</ul></div>` : "";
   const score = ownPhones(g)
     ? `<div class="card"><h2>Scores</h2>${scoreList(st.scores)}</div>`
-    : g.mode === "one_screen" && st.group_score ? `<div class="card"><h2>${rightOf(st.group_score)}</h2></div>` : "";
+    : oneScreen(g) && st.group_score ? `<div class="card"><h2>${rightOf(st.group_score)}</h2></div>` : "";
   return `${score}<div class="card"><h2>That was everyone</h2>${groups}${skippedHtml}</div>
     <button class="primary huge" data-action="again" ${isBusy ? "disabled" : ""}>Play again</button>
     <button data-action="new" ${isBusy ? "disabled" : ""}>New game</button>`;
 }
 
-function screenHtml(st, isBusy) {
+// ui: {guestsOpen}; defaults to the module state.
+function screenHtml(st, isBusy, ui) {
+  ui = ui || { guestsOpen };
   const screen = screenFor(st);
-  const body = { login: loginHtml, setup: setupHtml, lobby: lobbyHtml, round: roundHtml, reveal: revealHtml, done: doneHtml }[screen](st, isBusy);
+  const body = { login: loginHtml, setup: setupHtml, lobby: lobbyHtml, round: roundHtml, reveal: revealHtml, done: doneHtml }[screen](st, isBusy, ui);
   const banner = st.banner ? `<div class="banner">${esc(st.banner)}</div>` : "";
   const note = toast ? `<div class="error">${esc(toast)}</div>` : "";
   const footer = `<footer>calls today ${st.budget.spent} / ${st.budget.cap}</footer>`;
@@ -380,13 +425,25 @@ function syncPolling() {
   else if (!want && polling) { clearInterval(polling); polling = 0; }
 }
 
+// `work(signal)` raced against `ms`: past it the fetch is aborted and the
+// promise rejects, even if the fetch ignores the signal.
+function timed(work, ms) {
+  const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+  let timer = 0;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => { if (ctrl) ctrl.abort(); reject(new Error("timeout")); }, ms);
+  });
+  return Promise.race([work(ctrl ? ctrl.signal : undefined), late]).finally(() => clearTimeout(timer));
+}
+
 async function request(method, path, body) {
   // One request in flight at a time; a second tap while busy is dropped.
   if (busy) return null;
   busy = true; toast = ""; seq++; render();
   try {
-    const r = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
-    const data = await r.json().catch(() => ({}));
+    const { r, data } = await timed((signal) => fetch(path, { method, headers: { "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined, signal })
+      .then(async (r) => ({ r, data: await r.json().catch(() => ({})) })), ACTION_TIMEOUT_MS);
     if (!r.ok) { toast = data.detail || `error ${r.status}`; return null; }
     return data;
   } catch (e) {
@@ -421,8 +478,8 @@ async function refresh() {
   const mine = seq;
   let data = null;
   try {
-    const r = await fetch("/api/state");
-    if (r.ok) data = await r.json();
+    data = await timed((signal) => fetch("/api/state", { signal })
+      .then((r) => (r.ok ? r.json() : null)), POLL_TIMEOUT_MS);
   } catch (e) {
     /* a missed poll is retried in 2 s */
   } finally {
@@ -493,7 +550,13 @@ const actions = {
   remove: (btn) => api("DELETE", `/api/players/${encodeURIComponent(btn.dataset.uid)}`),
   start: (btn) => api("POST", "/api/game/start", { mode: btn.dataset.mode || "one_screen" }),
   lobby: () => api("POST", "/api/game/lobby"),
-  link: () => api("POST", "/api/game/link"),
+  // A new link mid-game opens the Guests panel, so its QR is on screen at once.
+  link: async () => {
+    const r = await api("POST", "/api/game/link");
+    if (r) { guestsOpen = true; render(); }
+  },
+  guests: () => { guestsOpen = !guestsOpen; render(); },
+  back: () => api("POST", "/api/game/back"),
   "copy-guest": copyGuest,
   me: (btn) => api("POST", "/api/game/me", { player_id: btn.dataset.id }),
   guess: (btn) => api("POST", "/api/game/guess", { round: Number(btn.dataset.round), pick: btn.dataset.pick }),

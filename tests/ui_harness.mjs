@@ -184,6 +184,127 @@ const lobbyOne = screenHtml(lobbySt, false);
 check("Q2 One screen instead says what it does",
   lobbyOne.includes("Ends the guest link and starts the music"));
 
+// GP: the Guests panel on own-phones round and reveal screens (late joiners, Free, New link).
+const OPEN = { guestsOpen: true }, SHUT = { guestsOpen: false };
+const gpGame = { ...running, host_player: "host", guest: { key: "KEY123", devices: ["u1"], last_activity: 1 } };
+const gpRound = { ...ownRound, game: gpGame };
+const gpShut = screenHtml(gpRound, false, SHUT);
+check("GP1 closed: only the Guests toggle, no QR",
+  gpShut.includes('data-action="guests"') && gpShut.includes(">Guests<") && !gpShut.includes("qr.svg")
+  && !gpShut.includes('data-action="free"'));
+check("GP1 default ui is closed", screenHtml(gpRound, false) === gpShut);
+const gpOpen = screenHtml(gpRound, false, OPEN);
+check("GP2 open on a round: QR, link, Copy/Share, Free for the held name, Hide",
+  gpOpen.includes(`src="${qrSrc(link)}"`) && gpOpen.includes(link) && gpOpen.includes('data-action="copy-guest"')
+  && gpOpen.includes('data-action="free" data-id="u1"') && gpOpen.includes("Hide guests"));
+check("GP2 Free only for names a phone holds", !gpOpen.includes('data-action="free" data-id="host"'));
+const gpRev = screenHtml({ ...gpRound, game: { ...gpGame, revealed: true }, results: [], scores: [] }, false, OPEN);
+const panelOf = (h) => h.slice(h.indexOf('<div class="card"><h2>Guests</h2>'), h.indexOf("<footer>"));
+check("GP3 open on the reveal too, the same panel",
+  gpRev.includes('data-action="next"') && panelOf(gpRev).length > 0 && panelOf(gpRev) === panelOf(gpOpen));
+// Owner parity: round 1 is Anna's (who holds a phone), round 2 the host's. With
+// the panel open, the host's screen is byte-identical apart from the round number.
+const gpOpen2 = screenHtml({ ...gpRound, game: { ...gpGame, cursor: 1 } }, false, OPEN);
+check("GP4 owner parity with the panel open (owner's song vs not)", strip(gpOpen) === strip(gpOpen2));
+const gpShut2 = screenHtml({ ...gpRound, game: { ...gpGame, cursor: 1 } }, false, SHUT);
+check("GP4b owner parity with the panel closed", strip(gpShut) === strip(gpShut2));
+const gpEnded = screenHtml({ ...gpRound, guest_link: null, guest_link_ended: true }, false, OPEN);
+check("GP5 ended mid-game: New link card, panel says ended, no QR, Free still there",
+  gpEnded.includes('data-action="link"') && gpEnded.includes("The guest link has ended.")
+  && !gpEnded.includes("qr.svg") && gpEnded.includes('data-action="free" data-id="u1"'));
+const gpOne = screenHtml({ ...base, game: { ...gpGame, mode: "one_screen" }, guessed: null,
+  group_score: { right: 0, played: 0 } }, false, OPEN);
+check("GP6 no Guests panel in one-screen mode", !gpOne.includes('data-action="guests"') && !gpOne.includes("qr.svg"));
+check("GP6b no Guests panel in the lobby or setup",
+  !screenHtml(lobbySt, false, OPEN).includes('data-action="guests"')
+  && !screenHtml({ ...base, game: roster }, false, OPEN).includes('data-action="guests"'));
+const gpEvil = screenHtml({ ...gpRound, game: { ...gpGame, players: evilPlayers } }, false, OPEN);
+check("GP7 panel names escaped", !gpEvil.includes(evil) && gpEvil.includes("&lt;img src=x&gt;"));
+const gpGone = screenHtml({ ...gpRound, game: { ...gpGame, guest: { ...gpGame.guest, devices: ["u1", "gone"] } } }, false, OPEN);
+check("GP8 a held id no longer in the game is skipped, not a crash", !gpGone.includes('data-id="gone"'));
+check("GP9 panel buttons disabled while busy",
+  /data-action="free"[^>]*disabled/.test(screenHtml(gpRound, true, OPEN))
+  && /data-action="copy-guest"[^>]*disabled/.test(screenHtml(gpRound, true, OPEN)));
+
+// B: the lobby's way back to setup
+check("B1 lobby has Back", /data-action="back"[^>]*>Back</.test(m2));
+check("B1b Back disabled while busy", /data-action="back"[^>]*disabled/.test(screenHtml(lobbySt, true)));
+
+// N: a game saved before modes (mode null) plays as one screen and shows the group score
+const legacy = { ...running, mode: null, revealed: true,
+  rounds: [{ ...running.rounds[0], group_pick: "u1" }, running.rounds[1]] };
+const n1 = screenHtml({ ...base, game: legacy, group_score: { right: 1, played: 1 } }, false);
+check("N1 mode null reveal shows the group score", n1.includes("1 of 1 right") && n1.includes("Right!"));
+const n2 = screenHtml({ ...base, game: { ...legacy, cursor: 2 }, group_score: { right: 1, played: 1 } }, false);
+check("N2 mode null done shows the group score", n2.includes("1 of 1 right"));
+
+// O: every owner of the round removed from the game
+const goneGame = { ...running, players: { host: players.host }, revealed: true, mode: "one_screen",
+  rounds: [{ ...running.rounds[0], group_pick: "host" }, running.rounds[1]] };
+const o1 = screenHtml({ ...base, game: goneGame, group_score: { right: 0, played: 1 } }, false);
+check("O1 one screen: It was someone who left the game, no raw id",
+  o1.includes("It was") && o1.includes("someone who left the game") && !o1.includes(">u1<"));
+const o2 = screenHtml({ ...ownRev, game: { ...goneGame, mode: "own_phones", host_player: "host" } }, false);
+check("O2 own phones: someone who left the game", o2.includes("someone who left the game") && !o2.includes(">u1<"));
+
+// T: fetch timeouts, with a fetch that never answers and fake timers.
+function bootHost() {
+  const app = { innerHTML: "" };
+  const calls = [], timeouts = [];
+  const lc = {
+    document: { getElementById: (id) => (id === "app" ? app : null), addEventListener() {},
+      visibilityState: "visible", activeElement: null },
+    window: { addEventListener() {}, location: { href: "" } },
+    navigator: {},
+    fetch: (url, opts) => new Promise((resolve) => calls.push({ url, opts, resolve })),
+    setInterval: () => 1, clearInterval() {},
+    setTimeout: (f, ms) => { timeouts.push({ f, ms, live: true }); return timeouts.length; },
+    clearTimeout: (id) => { if (id) timeouts[id - 1].live = false; },
+    AbortController, console,
+  };
+  vm.createContext(lc);
+  vm.runInContext(src, lc);
+  const live = () => timeouts.filter((t) => t.live);
+  const fire = () => { for (const t of live()) { t.live = false; t.f(); } };
+  return { lc, app, calls, live, fire };
+}
+const settle = () => new Promise((r) => setImmediate(r));
+{
+  const t = bootHost();
+  const p = vm.runInContext("refresh()", t.lc); await settle();
+  const ms = t.live().map((x) => x.ms);
+  check("T1 the poll has a timeout of about 8 s", ms.length === 1 && ms[0] >= 5000 && ms[0] <= 10000);
+  check("T1 the poll carries an abort signal", !!(t.calls[0].opts && t.calls[0].opts.signal));
+  check("T1 a hung poll holds the next one off", vm.runInContext("inflight", t.lc) === true);
+  t.fire(); await p; await settle();
+  check("T1 after the timeout the poll is free again", vm.runInContext("inflight", t.lc) === false
+    && t.calls[0].opts.signal.aborted === true);
+}
+{
+  const t = bootHost();
+  vm.runInContext(`state = ${JSON.stringify(gpRound)}`, t.lc);
+  const p = vm.runInContext('request("POST", "/api/game/reveal")', t.lc); await settle();
+  const ms = t.live().map((x) => x.ms);
+  check("T2 an action has a ceiling, long enough for Spotify's pacing", ms.length === 1 && ms[0] >= 60000);
+  check("T2 a hung action keeps the buttons disabled meanwhile",
+    vm.runInContext("busy", t.lc) === true && /data-action="reveal"[^>]*disabled/.test(t.app.innerHTML));
+  t.fire(); const out = await p; await settle();
+  check("T2 after the ceiling: not busy, network error, buttons usable",
+    out === null && vm.runInContext("busy", t.lc) === false && t.app.innerHTML.includes("network error")
+    && !/data-action="reveal"[^>]*disabled/.test(t.app.innerHTML));
+}
+{ // New link mid-game opens the Guests panel so the fresh QR is on screen
+  const t = bootHost();
+  vm.runInContext(`state = ${JSON.stringify({ ...gpRound, guest_link: null, guest_link_ended: true })}`, t.lc);
+  const p = vm.runInContext('actions.link()', t.lc); await settle();
+  t.calls[0].resolve({ ok: true, status: 200, json: async () => gpRound }); await p; await settle();
+  check("T3 New link opens the panel with the new QR",
+    vm.runInContext("guestsOpen", t.lc) === true && t.app.innerHTML.includes(`src="${qrSrc(link)}"`));
+  check("T3 the answered action cleared its timer", t.live().length === 0);
+  vm.runInContext('actions.guests()', t.lc);
+  check("T4 the toggle closes it again", vm.runInContext("guestsOpen", t.lc) === false && !t.app.innerHTML.includes("qr.svg"));
+}
+
 // F: footer and banner
 check("F1 footer budget", r.includes("3 / 300"));
 check("F2 banner when set", screenHtml({ ...base, banner: "in Spotify cooldown (~1h left)", game: roster }, false).includes("in Spotify cooldown"));
