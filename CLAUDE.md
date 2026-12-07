@@ -28,6 +28,11 @@ reach the network.
   It is served online through the Tailscale Funnel mount
   `https://mbp.tail916fc5.ts.net:8443/guess` → `127.0.0.1:8806`; Tailscale
   strips `/guess`, so the guest page builds its own links with that prefix.
+  Port 8443 is shared with `/` (8830) and `/tur` (8851), all public. To
+  change a path there use `tailscale funnel --bg --https=8443 --set-path=…`,
+  never `tailscale serve`: `serve` turns Funnel off for the whole port and
+  takes the other two pages offline (happened 2026-12-07, about a minute).
+  Opened 2026-12-07 with Bjørn's yes (decision `2026-12-07-wrapped-who-1`).
 - The guest app (`wrapped_who/guest_app.py`) has **no host routes by
   design** and makes no Spotify calls. Every host route answers 404 on the
   guest port; the port a connection arrived on decides, never a header.
