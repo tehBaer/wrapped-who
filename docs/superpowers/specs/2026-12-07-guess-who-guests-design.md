@@ -41,9 +41,13 @@ wants the old way, everyone looking at one screen, as a choice.
 - **Guesses can be changed until Reveal**, then they lock. No timer.
 - **A song in two people's lists** (one round, two owners): a guess for
   either owner is right; neither owner scores on that round.
-- **The owner's own phone says so:** "This one's yours. Keep a straight
-  face." It shows no guess buttons for that round. (The owner knows anyway;
-  nobody else sees their screen.)
+- **The owner's phone looks exactly like everyone else's** (Bjørn's call,
+  2026-12-07). On their own song they see the same guess buttons and tap a
+  name like everyone else, so nobody glancing at their phone can tell. That
+  guess is simply ignored in the score. It counts in "5 of 7 have
+  guessed", and nothing on any screen differs before Reveal: no hint, no
+  missing buttons, no different wording or timing. After Reveal their line
+  in the results reads "their song" instead of right or wrong.
 - **You can't guess yourself**: your own name is not among your buttons.
 - **Someone without songs can still play**: on the join screen, "I'm not on
   the list" lets them type a name. They become a player with no songs, who
@@ -183,6 +187,9 @@ Follows the existing app and sortify's public-route pattern.
   reach the host's setup, even with a valid key.
 - A guest phone that can see the answer before Reveal.
 - The owner earning or losing points on their own song.
+- Any difference before Reveal, on any phone or on the host's screen, that
+  shows whose song it is: the owner's screen, the guessed-count, the order
+  or set of buttons.
 - The page answering anything between games, or a link that stays live
   long after the party.
 
