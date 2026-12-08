@@ -108,13 +108,14 @@ def group_items(entries: list[dict], names: dict[str, str],
 
 
 def build_rounds(players: dict, rng, per_player: int | None = None,
-                 pick: str = "top") -> list[dict]:
+                 pick: str = "top", first: int = 1, last: int | None = None) -> list[dict]:
     """Distinct tracks across all players, owners collected, order shuffled.
 
-    `per_player` takes N songs of each list: the top N (`pick` "top"; a song
-    owns a round for a player only if it is in that player's top N), or N at
-    random from the whole list (`pick` "random"; then everyone whose whole
-    list has the song owns its round — they'd know it as theirs).
+    Each list is cut to its songs number `first` to `last` (1-based, both
+    included). Of that stretch `per_player` takes at most N: the first N
+    (`pick` "top") or N at random (`pick` "random"); None takes all of it.
+    Everyone whose whole list has a song owns its round, whatever stretch
+    brought it in: they'd know it as theirs.
 
     A song in two friends' lists is one round with two owners — the reveal
     names both. `rng` is injected (random.SystemRandom in the app) so a test
@@ -123,7 +124,7 @@ def build_rounds(players: dict, rng, per_player: int | None = None,
     owners: dict[str, list[str]] = {}
     order: list[str] = []
     for user_id, player in players.items():
-        chosen = player["tracks"]
+        chosen = player["tracks"][max(first, 1) - 1:last]
         if pick == "random":
             chosen = list(chosen)
             rng.shuffle(chosen)
@@ -133,11 +134,10 @@ def build_rounds(players: dict, rng, per_player: int | None = None,
                 order.append(track["id"])
             if user_id not in owners[track["id"]]:
                 owners[track["id"]].append(user_id)
-    if pick == "random":
-        for tid in order:
-            for user_id, player in players.items():
-                if user_id not in owners[tid] and any(t["id"] == tid for t in player["tracks"]):
-                    owners[tid].append(user_id)
+    for tid in order:
+        for user_id, player in players.items():
+            if user_id not in owners[tid] and any(t["id"] == tid for t in player["tracks"]):
+                owners[tid].append(user_id)
     rounds = [{"track_id": tid, "owners": owners[tid], "skipped": False,
                "guesses": {}, "group_pick": None} for tid in order]
     rng.shuffle(rounds)

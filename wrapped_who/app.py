@@ -401,7 +401,7 @@ def player_add(body: PlayerAdd):
     # Play. Titles cost a search each: they stop at the game's songs each.
     limit = max(1, min(body.limit, 100)) if body.limit is not None else 100
     with GAME_LOCK:
-        title_cap = min(limit, store.game().get("songs_each") or 10)
+        title_cap = min(limit, store.game().get("songs_to") or 10)
     found: list[dict] = []
     seen: set[str] = set()
     unmatched: list[str] = []
@@ -481,8 +481,11 @@ def _players_with_songs(game: dict) -> dict:
 def _new_rounds(game: dict) -> None:
     """Fresh rounds (empty guesses, no group pick) from every player with songs."""
     game["rounds"] = g.build_rounds(_players_with_songs(game), _rng,
-                                    per_player=game.get("songs_each") or 10,
-                                    pick=game.get("songs_pick") or "top")
+                                    first=game.get("songs_from") or 1,
+                                    last=game.get("songs_to") or 10,
+                                    pick=game.get("songs_pick") or "top",
+                                    per_player=(game.get("songs_each") or 10)
+                                    if game.get("songs_pick") == "random" else None)
     game.update({"cursor": 0, "revealed": False, "started_at": None, "lobby": False})
 
 
@@ -755,6 +758,8 @@ def game_pick(body: GroupPick):
 class SongsEach(BaseModel):
     songs_each: int | None = None
     pick: Literal["top", "random"] | None = None
+    first: int | None = None
+    last: int | None = None
 
 
 @game_api.post("/songs")
@@ -765,6 +770,12 @@ def game_songs(body: SongsEach):
         raise HTTPException(400, "songs each must be 1 to 100")
     with GAME_LOCK:
         game = store.game()
+        if body.first is not None or body.last is not None:
+            first = body.first if body.first is not None else game.get("songs_from") or 1
+            last = body.last if body.last is not None else game.get("songs_to") or 10
+            if not 1 <= first <= last <= 100:
+                raise HTTPException(400, "pick a stretch from song 1 to song 100, the first before the last")
+            game["songs_from"], game["songs_to"] = first, last
         if body.songs_each is not None:
             game["songs_each"] = body.songs_each
         if body.pick is not None:

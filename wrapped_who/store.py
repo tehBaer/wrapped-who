@@ -40,8 +40,10 @@ EMPTY_GAME: dict = {
     "lobby": False,
     "guest": None,         # {"key", "last_activity", "devices": {cookie: player_id}}
     "host_player": None,
-    "songs_each": 10,      # songs of each list a game uses (1–100)
-    "songs_pick": "top",   # "top": the first N of each list; "random": N from the whole list
+    "songs_from": 1,       # the stretch of each list a game uses: song number from…
+    "songs_to": 10,        # …to (1-based, both included, 1–100)
+    "songs_pick": "top",   # "top": all of that stretch; "random": songs_each of it at random
+    "songs_each": 10,      # how many at random (1–100)
 }
 
 

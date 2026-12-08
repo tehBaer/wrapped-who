@@ -16,11 +16,12 @@ screen or on their own phones.
    account — and the whole list is kept. Spotify won't let the
    app read other people's playlists, so paste your copy, not theirs. Song
    links or titles, one per line, work too.
-4. **Songs from each list** (on the Start card and in the lobby, 10 by
-   default): how many songs of each list the next game plays — **from the
-   top**, or **at random from the whole list** (then a song that is in two
-   people's lists belongs to both, whoever's pick brought it in).
-   Pasted titles are only searched up to that number.
+4. **Which songs** (on the Start card and in the lobby): a slider with two
+   handles picks the stretch of every list that plays — songs 1 to 10 by
+   default, or say the 5th to the 15th. Then **play all of them**, or **some
+   of them at random** (pick how many from each list). A song that is in two
+   people's lists belongs to both. Pasted titles are only searched up to the
+   end of the stretch.
 5. **Start game** — pick a mode:
    - **One screen**: a song plays on your active Spotify device. Everyone
      looks at your phone (or a TV), agrees on a name, and you tap it. The

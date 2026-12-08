@@ -157,9 +157,9 @@ def test_nothing_found_adds_no_player(client):
     assert "paste:kari" not in appmod.store.game()["players"]
 
 
-def test_titles_are_searched_only_up_to_the_games_songs_each(client):
+def test_titles_are_searched_only_up_to_the_end_of_the_games_stretch(client):
     c, fake = client
-    c.post("/api/game/songs", json={"songs_each": 1})
+    c.post("/api/game/songs", json={"first": 1, "last": 1})
     r = c.post("/api/players/add", json={"name": "Ola", "text": "Roundabout Yes\nClose to the Edge"})
     assert [t["id"] for t in r.json()["game"]["players"]["paste:ola"]["tracks"]] == [A]
     assert fake.calls == [("search_track", "Roundabout Yes")]

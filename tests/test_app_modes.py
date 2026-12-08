@@ -576,7 +576,7 @@ def test_songs_each_caps_each_players_rounds(client):
     g["players"] = {"a": {"name": "A", "tracks": [mk(f"a{i}") for i in range(6)]},
                     "b": {"name": "B", "tracks": [mk(f"b{i}") for i in range(2)]}}
     appmod.store.save_game(g)
-    c.post("/api/game/songs", json={"songs_each": 4})
+    c.post("/api/game/songs", json={"first": 1, "last": 4})
     rounds = c.post("/api/game/start", json={"mode": "one_screen"}).json()["game"]["rounds"]
     assert sorted(r["track_id"] for r in rounds) == ["a0", "a1", "a2", "a3", "b0", "b1"]
 
@@ -588,3 +588,25 @@ def test_songs_pick_is_stored_and_checked(client):
     assert s["songs_pick"] == "random" and s["songs_each"] == 10        # the number is left alone
     assert c.post("/api/game/songs", json={"pick": "sideways"}).status_code == 422
     assert c.post("/api/game/songs", json={"songs_each": 4}).json()["game"]["songs_pick"] == "random"
+
+
+def test_songs_range_is_stored_checked_and_used(client):
+    c, _ = client
+    g0 = appmod.store.game()
+    assert (g0["songs_from"], g0["songs_to"]) == (1, 10)
+    s = c.post("/api/game/songs", json={"first": 5, "last": 15}).json()["game"]
+    assert (s["songs_from"], s["songs_to"]) == (5, 15)
+    for bad in ({"first": 0, "last": 5}, {"first": 6, "last": 5}, {"first": 1, "last": 101}):
+        assert c.post("/api/game/songs", json=bad).status_code == 400
+    g0 = appmod.store.game()
+    mk = lambda tid: {"id": tid, "uri": f"spotify:track:{tid}", "title": tid, "artists": [], "cover": None}
+    g0["players"] = {"a": {"name": "A", "tracks": [mk(f"a{i}") for i in range(1, 21)]},
+                     "b": {"name": "B", "tracks": [mk(f"b{i}") for i in range(1, 21)]}}
+    appmod.store.save_game(g0)
+    c.post("/api/game/songs", json={"first": 2, "last": 3})
+    rounds = c.post("/api/game/start", json={"mode": "one_screen"}).json()["game"]["rounds"]
+    assert sorted(r["track_id"] for r in rounds) == ["a2", "a3", "b2", "b3"]
+    c.post("/api/game/restart")
+    c.post("/api/game/songs", json={"pick": "random", "songs_each": 1})
+    rounds = c.post("/api/game/start", json={"mode": "one_screen"}).json()["game"]["rounds"]
+    assert len(rounds) == 2 and all(r["track_id"][1:] in ("2", "3") for r in rounds)

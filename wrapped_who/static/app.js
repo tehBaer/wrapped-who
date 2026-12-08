@@ -18,6 +18,8 @@ let restartTimer = 0;
 // host, and AUTO_NEXT_MS later Next. It runs here, on the host's own open page,
 // never on the server: no Spotify call happens without this page asking.
 let autoOn = (() => { try { return localStorage.getItem("gw_auto") === "1"; } catch (e) { return false; } })();
+let sliding = false;        // a finger on the songs slider: no repaint under it
+const SONG_CONTROLS = ["songs-each", "songs-pick", "songs-from", "songs-to"];
 let autoRevealedFor = -1;   // the round Auto last revealed (one try per round)
 let autoNextFor = -1;       // the round whose Next is scheduled
 let autoTimer = 0;
@@ -35,20 +37,34 @@ function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-// How many songs from the top of each list the next game uses. A select, not
-// a number box: no keyboard on a phone, and a poll's re-render can't eat typing.
+// Which songs of each list the next game plays: a stretch, song `from` to
+// song `to`, picked with a two-handle slider; then all of it, or a few of it
+// at random. Selects and sliders, no number box: no keyboard on a phone.
+// Where the handles sit, as 0–1 of the track, for the green fill between them.
+function rangeFill(a, b, max) {
+  const f = (v) => (max > 1 ? (v - 1) / (max - 1) : 0).toFixed(4);
+  return `--a:${f(a)};--b:${f(b)}`;
+}
+
+function rangeLabel(a, b) { return a === b ? `Song ${a} of each list` : `Songs ${a} to ${b} of each list`; }
+
 function songsPicker(g, dis) {
-  const n = g.songs_each || 10;
-  const steps = SONG_STEPS.includes(n) ? SONG_STEPS : [...SONG_STEPS, n].sort((a, b) => a - b);
+  const from = g.songs_from || 1, to = g.songs_to || 10, n = g.songs_each || 10;
   const most = Math.max(0, ...Object.values(g.players).map((p) => (p.tracks || []).length));
+  const max = Math.min(100, Math.max(most, to, 10));
   const random = g.songs_pick === "random";
-  return `<label class="muted" for="songs-each">Songs from each list</label>
+  const steps = SONG_STEPS.includes(n) ? SONG_STEPS : [...SONG_STEPS, n].sort((a, b) => a - b);
+  const short = most && most < to ? `<p class="muted">The longest list has ${most}.</p>` : "";
+  return `<label class="muted" for="songs-from">Which songs</label>
+    <div class="range" id="songs-range" style="${rangeFill(from, to, max)}"><input type="range" id="songs-from" min="1" max="${max}" step="1" value="${from}" aria-label="From song" ${dis}>
+    <input type="range" id="songs-to" min="1" max="${max}" step="1" value="${to}" aria-label="To song" ${dis}></div>
+    <p id="songs-range-label">${rangeLabel(from, to)}</p>${short}
+    <select id="songs-pick" aria-label="All or some" ${dis}>
+      <option value="top"${random ? "" : " selected"}>Play all of them</option>
+      <option value="random"${random ? " selected" : ""}>Play some of them, at random</option></select>
+    ${random ? `<label class="muted" for="songs-each">How many from each list</label>
     <select id="songs-each" ${dis}>${steps.map((k) =>
-      `<option value="${k}"${k === n ? " selected" : ""}>${k}</option>`).join("")}</select>
-    <select id="songs-pick" aria-label="Which songs" ${dis}>
-      <option value="top"${random ? "" : " selected"}>From the top</option>
-      <option value="random"${random ? " selected" : ""}>At random from the whole list</option></select>
-    <p class="muted">${random ? "Picked at random from everything in each list" : "From the top of each list"}${most && most < n ? ` — the longest has ${most}` : ""}.</p>`;
+      `<option value="${k}"${k === n ? " selected" : ""}>${k}</option>`).join("")}</select>` : ""}`;
 }
 
 function autoToggle(isBusy, ui) {
@@ -196,7 +212,7 @@ function setupHtml(st, isBusy) {
     <input type="text" id="friend-name" placeholder="Their name" autocomplete="off">
     <textarea id="friend-text" rows="5" placeholder="Paste the link of your copy of their playlist — or their songs, one per line (links or titles)"></textarea>
     <button class="primary" data-action="add" ${isBusy ? "disabled" : ""}>Add their songs</button>
-    <p class="muted">A playlist link keeps the whole list; "Songs from each list" below picks how many play. Titles are searched, about a call each.</p>${summary}</div>`;
+    <p class="muted">A playlist link keeps the whole list; "Which songs" below picks the part that plays. Titles are searched, about a call each.</p>${summary}</div>`;
   const ready = ids.filter((u) => g.players[u].tracks.length).length >= 2 && !isBusy;
   // Two ways to play: one screen starts now; own phones opens the lobby first.
   const start = `<div class="card"><h2>Start game</h2>
@@ -432,7 +448,7 @@ function render() {
   syncPolling();
   // An open songs picker would close under a re-render (a guest joining);
   // its change blurs it, and the next poll paints what was held back.
-  const picking = document.activeElement && ["songs-each", "songs-pick"].includes(document.activeElement.id);
+  const picking = sliding || (document.activeElement && SONG_CONTROLS.includes(document.activeElement.id));
   if (picking) return;
   const html = screenHtml(state, busy);
   if (!sameScreen(html, lastHtml)) paint(html);
@@ -692,12 +708,30 @@ document.addEventListener("change", (ev) => {
   } else if (input && input.id === "songs-pick") {
     if (input.blur) input.blur();
     api("POST", "/api/game/songs", { pick: input.value });
+  } else if (input && (input.id === "songs-from" || input.id === "songs-to")) {
+    sliding = false;
+    if (input.blur) input.blur();
+    const a = document.getElementById("songs-from"), b = document.getElementById("songs-to");
+    const from = Math.min(Number(a.value), Number(b.value)), to = Math.max(Number(a.value), Number(b.value));
+    api("POST", "/api/game/songs", { first: from, last: to });
   }
 });
 
 // The hint updates only its own element's text — never a re-render, which
 // would take the focus out of the field mid-typing.
 document.addEventListener("input", (ev) => {
+  const id = ev.target && ev.target.id;
+  if (id === "songs-from" || id === "songs-to") {
+    // The two handles can't cross: the one being moved stops at the other.
+    sliding = true;
+    const a = document.getElementById("songs-from"), b = document.getElementById("songs-to");
+    if (Number(a.value) > Number(b.value)) { if (id === "songs-from") a.value = b.value; else b.value = a.value; }
+    const label = document.getElementById("songs-range-label");
+    if (label) label.textContent = rangeLabel(Number(a.value), Number(b.value));
+    const track = document.getElementById("songs-range");
+    if (track && track.setAttribute) track.setAttribute("style", rangeFill(Number(a.value), Number(b.value), Number(a.max)));
+    return;
+  }
   if (ev.target && ev.target.id === "client-id") setCidHint(ev.target.value.trim());
 });
 

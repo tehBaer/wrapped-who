@@ -331,11 +331,37 @@ const added = screenHtml({ ...base, game: roster, added: { name: "Kari <b>", key
 check("A3 added summary names, counts, lists misses, escaped", added.includes("Kari &lt;b&gt; · 9 found") && added.includes("not found: Voodoo Chile") && !added.includes("Kari <b>"));
 check("A4 no summary without an add", !setupA.includes("found"));
 check("A5 setup still ends with Start", setupA.lastIndexOf('data-action="start"') > setupA.lastIndexOf('data-action="add"'));
-check("A6 setup: a songs-each picker showing the game's number, 1 to 100",
-  /<select id="songs-each"/.test(setupA) && /value="10" selected/.test(setupA)
-  && setupA.includes('value="1"') && setupA.includes('value="100"')
-  && /value="15" selected/.test(screenHtml({ ...base, game: { ...roster, songs_each: 15 } }, false))
-  && !setupA.includes('id="friend-count"'));
+{
+  // A from–to slider: two range inputs on one track, showing the game's stretch.
+  const s5 = screenHtml({ ...base, game: { ...roster, songs_from: 5, songs_to: 15 } }, false);
+  check("A6 setup: a from–to slider, 1 to 10 by default",
+    /id="songs-from"[^>]*value="1"/.test(setupA) && /id="songs-to"[^>]*value="10"/.test(setupA)
+    && setupA.includes("Songs 1 to 10 of each list") && !setupA.includes('id="friend-count"'));
+  check("A6 the slider shows a chosen stretch, max at least its end",
+    /id="songs-from"[^>]*value="5"/.test(s5) && /id="songs-to"[^>]*max="15"[^>]*value="15"/.test(s5)
+    && s5.includes("Songs 5 to 15 of each list"));
+  check("A6 a how-many picker only when picking at random",
+    !setupA.includes('id="songs-each"')
+    && screenHtml({ ...base, game: { ...roster, songs_pick: "random" } }, false).includes('id="songs-each"'));
+}
+{
+  // Letting go of a handle posts the stretch; the handles can't cross.
+  const t = bootHost();
+  const a = { id: "songs-from", value: "5", dataset: {} }, b = { id: "songs-to", value: "15", dataset: {} };
+  const label = { textContent: "" };
+  t.lc.document.getElementById = (id) => (id === "songs-from" ? a : id === "songs-to" ? b
+    : id === "songs-range-label" ? label : id === "app" ? t.app : null);
+  a.value = "20";
+  t.listeners.input[0]({ target: a });
+  check("A10 a handle stops at the other", a.value === "15" && label.textContent === "Song 15 of each list"
+    && vm.runInContext("sliding", t.lc) === true);
+  a.value = "5";
+  t.listeners.input[0]({ target: a });
+  t.listeners.change[0]({ target: a }); await settle();
+  const c = t.calls.find((x) => x.url === "/api/game/songs");
+  check("A10 letting go posts first and last", c && JSON.parse(c.opts.body).first === 5
+    && JSON.parse(c.opts.body).last === 15 && vm.runInContext("sliding", t.lc) === false);
+}
 {
   const t = bootHost();
   const fields = { "friend-name": { value: "Kari" }, "friend-text": { value: "spotify:playlist:p1" } };
@@ -362,7 +388,7 @@ check("A6 setup: a songs-each picker showing the game's number, 1 to 100",
   check("A9 no repaint while the songs picker is open", t.app.innerHTML === "");
   t.lc.document.activeElement = null;
   vm.runInContext("render()", t.lc);
-  check("A9 it paints once the picker is closed", t.app.innerHTML.includes('id="songs-each"'));
+  check("A9 it paints once the picker is closed", t.app.innerHTML.includes('id="songs-from"'));
 }
 
 { // between rounds: the host's reveal shows Scores for everyone, not a top five
@@ -374,9 +400,9 @@ check("A6 setup: a songs-each picker showing the game's number, 1 to 100",
 { // Top or random: a second picker, posting `pick`
   const top = screenHtml({ ...base, game: roster }, false);
   const rnd = screenHtml({ ...base, game: { ...roster, songs_pick: "random" } }, false);
-  check("P1 songs-pick: From the top by default, random when set",
+  check("P1 songs-pick: all of them by default, some at random when set",
     /value="top" selected/.test(top) && /value="random" selected/.test(rnd)
-    && rnd.includes("Picked at random"));
+    && top.includes("Play all of them") && rnd.includes("How many from each list"));
   const t = bootHost();
   t.listeners.change[0]({ target: { id: "songs-pick", value: "random", dataset: {} } }); await settle();
   const c = t.calls.find((x) => x.url === "/api/game/songs");
@@ -458,8 +484,8 @@ check("A6 setup: a songs-each picker showing the game's number, 1 to 100",
   check("R7 lobby: Free all names when a phone holds one", lob.includes('data-action="free-all"'));
   check("R7 lobby: no Free all when no phone holds a name", !screenHtml({ ...lobbySt, game: { ...lobbyGame, guest: { ...lobbyGame.guest, devices: [] } } }, false)
     .includes('data-action="free-all"'));
-  check("R7 lobby: the songs picker sits before Play", lob.indexOf('id="songs-each"') > 0
-    && lob.indexOf('id="songs-each"') < lob.indexOf('data-mode="own_phones"'));
+  check("R7 lobby: the songs slider sits before Play", lob.indexOf('id="songs-from"') > 0
+    && lob.indexOf('id="songs-from"') < lob.indexOf('data-mode="own_phones"'));
   const panel = screenHtml({ ...roundSt, game: { ...roundSt.game, guest: { devices: ["u1"] } }, guest_link: link }, false,
     { guestsOpen: true, restartArmed: false });
   check("R8 Guests panel: Free all names", panel.includes('data-action="free-all"'));

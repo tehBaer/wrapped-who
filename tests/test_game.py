@@ -260,8 +260,9 @@ def test_build_rounds_takes_each_players_top_n_only():
     }
     rounds = g.build_rounds(players, random.Random(1), per_player=1)
     assert sorted(r["track_id"] for r in rounds) == ["t1", "t4"]
-    # t1 is A's #1 but B's #2: with one song each, only A owns that round.
-    assert next(r for r in rounds if r["track_id"] == "t1")["owners"] == ["u1"]
+    # t1 is A's #1 and B's #2: it is in both lists, so both own it, whatever
+    # part of each list the game plays (2026-12-08: one rule for every mode).
+    assert next(r for r in rounds if r["track_id"] == "t1")["owners"] == ["u1", "u2"]
 
 
 def test_build_rounds_random_picks_n_from_each_whole_list():
@@ -286,3 +287,21 @@ def test_build_rounds_top_is_the_default():
     players = {"u1": {"name": "A", "tracks": [mk("t1"), mk("t2"), mk("t3")]}}
     ids = {r["track_id"] for r in g.build_rounds(players, random.Random(1), per_player=2)}
     assert ids == {"t1", "t2"}
+
+
+def test_build_rounds_plays_the_chosen_stretch_of_every_list():
+    mk = lambda t: g.track_from_item(item(t))
+    players = {"u1": {"name": "A", "tracks": [mk(f"a{i}") for i in range(1, 21)]},
+               "u2": {"name": "B", "tracks": [mk(f"b{i}") for i in range(1, 8)]}}
+    rounds = g.build_rounds(players, random.Random(1), first=5, last=15)
+    ids = sorted(r["track_id"] for r in rounds)
+    assert ids == sorted([f"a{i}" for i in range(5, 16)] + ["b5", "b6", "b7"])   # B's list is shorter
+
+
+def test_build_rounds_random_within_the_stretch():
+    mk = lambda t: g.track_from_item(item(t))
+    players = {"u1": {"name": "A", "tracks": [mk(f"a{i}") for i in range(1, 31)]}}
+    for seed in range(20):
+        rounds = g.build_rounds(players, random.Random(seed), per_player=3, pick="random", first=10, last=20)
+        nums = [int(r["track_id"][1:]) for r in rounds]
+        assert len(nums) == 3 and all(10 <= n <= 20 for n in nums)
