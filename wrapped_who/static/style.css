@@ -24,9 +24,12 @@ button:disabled { opacity: .45; }
 .row { display: flex; gap: .75rem; align-items: center; }
 .row > * { flex: 1; }
 .roster { display: flex; flex-direction: column; gap: .5rem; }
-.player { display: flex; gap: .5rem; align-items: center; }
+.player { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .player > :first-child { flex: 1; min-width: 0; }
-.player input { padding: .55rem .7rem; }
+/* A name box never shrinks below a readable width: the count and the
+   Free/Remove buttons wrap to the next line instead (they squeezed it to
+   half a letter for players on a phone, 2026-12-08). */
+.player > input:first-child { padding: .55rem .7rem; flex: 1 1 11rem; min-width: 11rem; }
 .link { word-break: break-all; font-size: .9rem; color: var(--accent); }
 a { color: var(--accent); }
 textarea { width: 100%; font: inherit; padding: .8rem .9rem; border-radius: 10px; resize: vertical;
