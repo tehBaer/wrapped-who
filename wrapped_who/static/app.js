@@ -197,7 +197,7 @@ function setupHtml(st, isBusy) {
     const phone = held.includes(uid);
     return `<div class="player">
       <input type="text" value="${esc(p.name)}" data-rename="${esc(uid)}" aria-label="Player name">
-      <span class="muted">${songs(p.tracks.length)}${phone ? " · on a phone" : ""}</span>
+      <span class="muted">${songs(p.tracks.length)}${p.from_phone ? " · added from a phone" : ""}${phone ? " · on a phone" : ""}</span>
       ${phone ? `<button class="small" data-action="free" data-id="${esc(uid)}" ${isBusy ? "disabled" : ""}>Free</button>` : ""}
       <button class="small" data-action="remove" data-uid="${esc(uid)}" aria-label="Remove">Remove</button>
     </div>`;

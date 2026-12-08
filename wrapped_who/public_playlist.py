@@ -8,8 +8,10 @@ a web page, not the API: no token, no quota, nothing in the ledger.
 
 It is also unofficial and can change without warning. Anything the parser
 doesn't recognise is PageUnreadable, and the caller falls back to the API
-read (which works for the host's own playlists). Fetched only when the
-host taps Add; never in the background, never from the guest port.
+read (which works for the host's own playlists). Fetched only on a tap:
+the host's Add, or a phone's "Your songs" before the game starts (guest
+port, rate-limited, decision 2026-12-08-wrapped-who-1). Never in the
+background.
 """
 
 from __future__ import annotations

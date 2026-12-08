@@ -18,6 +18,12 @@ MAX_PHONES = 20                  # phones holding a name, and players the guest 
 JOINED = "joined"                # set on players the guest page created ("I'm not on the list")
 
 
+def songs_settable(player: dict) -> bool:
+    """A phone may set a name's songs when it has none, or when a phone set
+    them; never over a list the host added."""
+    return not player["tracks"] or bool(player.get("from_phone"))
+
+
 def new_guest(now: float) -> dict:
     return {"key": secrets.token_urlsafe(16), "created": now, "last_activity": now, "devices": {}}
 
@@ -90,6 +96,11 @@ def guest_view(game: dict, player_id: str | None, now: float) -> dict:
         "total": len(game["rounds"]),
         "my_guess": rnd["guesses"].get(player_id) if rnd else None,
     }
+    if phase == "lobby" and not game["rounds"]:
+        # Their own count only, and only before the game: the lobby offers the
+        # paste box. Mid-game every phone's view stays alike.
+        view["songs"] = len(game["players"][player_id]["tracks"])
+        view["songs_locked"] = not songs_settable(game["players"][player_id])
     if phase == "reveal":
         try:
             track = g.track_for_round(game, rnd)

@@ -5,6 +5,7 @@
 
 let view = null;          // last view from the server, or {phase: "ended"}
 let adding = false;       // "I'm not on the list" opened
+let changing = false;     // "Change my songs" opened
 let busy = false;
 let toast = "";
 let seq = 0;              // bumped by every action; a poll started before it is stale
@@ -33,9 +34,24 @@ function joinHtml(v, ui) {
   return `<div class="card"><h2>Who are you?</h2>${choices}${more}</div>`;
 }
 
-function lobbyHtml(v) {
+// Before the game: the phone may bring its own songs, as a playlist link.
+function songsHtml(v, ui) {
+  if (v.songs == null) return "";
+  const dis = ui.busy ? "disabled" : "";
+  const box = `<input type="text" id="song-link" inputmode="url" autocomplete="off"
+      placeholder="https://open.spotify.com/playlist/…">
+    <button class="primary" data-action="set-songs" ${dis}>${v.songs ? "Use these songs" : "Add my songs"}</button>
+    <p class="muted">In Spotify: open your Your Top Songs 2026 (or any public playlist) → Share → Copy link, and paste it here.</p>`;
+  if (!v.songs) return `<div class="card"><h2>Your songs</h2>
+    <p>You have no songs in the game yet. Paste the link to your playlist:</p>${box}</div>`;
+  const change = v.songs_locked ? `<p class="muted">The host added them.</p>`
+    : ui.changing ? box : `<button data-action="change-songs">Change my songs</button>`;
+  return `<div class="card"><h2>Your songs</h2><p>You have ${esc(v.songs)} songs in the game.</p>${change}</div>`;
+}
+
+function lobbyHtml(v, ui) {
   return `<div class="card round"><p>You're in, ${esc(v.you.name)}.</p>
-    <p class="muted">Waiting for the first song.</p></div>`;
+    <p class="muted">Waiting for the first song.</p></div>${songsHtml(v, ui)}`;
 }
 
 function roundHtml(v, ui) {
@@ -81,9 +97,9 @@ function endedHtml() {
   return `<div class="card round"><p>This game has ended.</p></div>`;
 }
 
-// ui: {adding, busy, toast}; defaults to the module state.
+// ui: {adding, changing, busy, toast}; defaults to the module state.
 function guestHtml(v, ui) {
-  ui = ui || { adding, busy, toast };
+  ui = ui || { adding, changing, busy, toast };
   const phase = phaseOf(v);
   const body = { join: joinHtml, lobby: lobbyHtml, round: roundHtml, reveal: revealHtml,
     done: doneHtml, ended: endedHtml }[phase];
@@ -94,6 +110,7 @@ function guestHtml(v, ui) {
 
 // ---- wiring ---------------------------------------------------------------
 
+const TEXT_BOXES = ["new-name", "song-link"];
 let lastHtml = null;      // what #app currently shows; an identical render is skipped
 let loadFailed = false;   // the first load has not produced a view yet
 let inflight = false;     // one poll fetch at a time
@@ -112,14 +129,18 @@ function render() {
   else return;
   if (html === lastHtml) return;        // nothing changed: leave the DOM, focus and keyboard alone
   const active = document.activeElement;
-  const typing = active && active.id === "new-name";
-  const typed = typing ? active.value : (document.getElementById("new-name") || {}).value;
+  const kept = {};
+  for (const id of TEXT_BOXES) kept[id] = (document.getElementById(id) || {}).value;
+  const typing = active && TEXT_BOXES.includes(active.id) ? active.id : null;
   const from = typing ? active.selectionStart : null, to = typing ? active.selectionEnd : null;
   document.getElementById("app").innerHTML = html;
   lastHtml = html;
-  const now = document.getElementById("new-name");
-  if (now && typed) now.value = typed;
-  if (now && typing) {
+  for (const id of TEXT_BOXES) {
+    const box = document.getElementById(id);
+    if (box && kept[id]) box.value = kept[id];
+  }
+  const now = typing ? document.getElementById(typing) : null;
+  if (now) {
     if (now.focus) now.focus();
     if (now.setSelectionRange && from != null) now.setSelectionRange(from, to);
   }
@@ -172,7 +193,7 @@ async function act(method, path, body) {
   busy = true; toast = ""; render();
   const data = await call(method, path, body);
   busy = false;
-  if (data) { adopt(data); adding = false; }
+  if (data) { adopt(data); adding = false; changing = false; }
   if (view && view.phase !== "ended") render();
 }
 
@@ -198,6 +219,12 @@ const actions = {
     return act("POST", "api/join", { new_name: name });
   },
   guess: (btn) => act("POST", "api/guess", { round: view.round, pick: btn.dataset.pick }),
+  "change-songs": () => { changing = true; render(); const b = document.getElementById("song-link"); if (b && b.focus) b.focus(); },
+  "set-songs": () => {
+    const link = ((document.getElementById("song-link") || {}).value || "").trim();
+    if (!link) { toast = "Paste the link to your playlist."; render(); return; }
+    return act("POST", "api/songs", { link });
+  },
 };
 
 document.addEventListener("click", (ev) => {
@@ -212,6 +239,10 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && ev.target && ev.target.id === "new-name") {
     if (ev.preventDefault) ev.preventDefault();
     actions["join-new"]();
+  }
+  if (ev.key === "Enter" && ev.target && ev.target.id === "song-link") {
+    if (ev.preventDefault) ev.preventDefault();
+    actions["set-songs"]();
   }
 });
 

@@ -285,9 +285,10 @@ def playlist_read():
         if (game["playlist"] or {}).get("id") != playlist_id:
             raise HTTPException(409, "the playlist changed while reading — read again")
         players, skipped = g.group_items(entries, names, existing=game["players"])
-        # Pasted and joined players have no adder on the playlist; keep them.
+        # Pasted and joined players have no adder on the playlist; keep them,
+        # and keep songs a phone set (they aren't on the playlist either).
         players.update({k: v for k, v in game["players"].items()
-                        if k.startswith(g.PASTE_PREFIX)})
+                        if k.startswith(g.PASTE_PREFIX) or v.get("from_phone")})
         game.update({"players": players, "read_at": time.time(),
                      "rounds": [], "cursor": 0, "revealed": False, "started_at": None})
         store.save_game(game)
@@ -418,6 +419,7 @@ def player_add(body: PlayerAdd):
     def keep(raw: dict) -> None:
         keep_entry({"item": raw})
 
+    from_page = False
     if only_playlist:
         playlist_id = parsed["playlists"][0]
         # Any public playlist, a friend's own Top Songs included: Spotify's
@@ -443,6 +445,7 @@ def player_add(body: PlayerAdd):
                 exact = {t["id"]: t for t in sp.tracks_by_ids(page_ids) if t.get("id")}
             except (SpotifyError, Cooldown, AuthNeeded) as exc:
                 log.info("cover lookup for playlist %s skipped: %s", playlist_id, exc)
+            from_page = True
             by_id = {raw["id"]: raw for raw in page}
             for track_id in page_ids:
                 keep(exact.get(track_id) or by_id[track_id])
@@ -479,6 +482,8 @@ def player_add(body: PlayerAdd):
     with GAME_LOCK:
         game = store.game()
         game["players"][key] = {"name": name, "tracks": found}
+        if from_page:
+            game["players"][key]["covers_pending"] = True
         # A changed roster invalidates any rounds already built, as a Read does.
         game.update({"rounds": [], "cursor": 0, "revealed": False, "started_at": None})
         store.save_game(game)
@@ -518,6 +523,43 @@ def _new_rounds(game: dict) -> None:
                                     per_player=(game.get("songs_each") or 10)
                                     if game.get("songs_pick") == "random" else None)
     game.update({"cursor": 0, "revealed": False, "started_at": None, "lobby": False})
+
+
+def _fill_round_covers() -> None:
+    """Covers for this run's songs that came from a public player page
+    (players marked covers_pending), which has none. Best effort, one call
+    per 50 songs, only songs that will play; each song looked up gets its
+    cover or "" (none), so it is never asked again. No lock held while asking."""
+    with GAME_LOCK:
+        game = store.game()
+        ids: list[str] = []
+        for rnd in game["rounds"]:
+            for pid in rnd["owners"]:
+                player = game["players"].get(pid) or {}
+                if not player.get("covers_pending"):
+                    continue
+                for t in player["tracks"]:
+                    if t["id"] == rnd["track_id"] and t.get("cover") is None and t["id"] not in ids:
+                        ids.append(t["id"])
+    if not ids:
+        return
+    try:
+        found = {raw["id"]: raw for raw in sp.tracks_by_ids(ids) if raw.get("id")}
+    except (SpotifyError, Cooldown, AuthNeeded) as exc:
+        log.info("cover lookup at start skipped: %s", exc)
+        return
+    covers = {}
+    for track_id in ids:
+        exact = g.track_from_item({"item": found[track_id]}) if track_id in found else None
+        covers[track_id] = (exact or {}).get("cover") or ""
+    with GAME_LOCK:
+        game = store.game()
+        for player in game["players"].values():
+            if player.get("covers_pending"):
+                for t in player["tracks"]:
+                    if t.get("cover") is None and t["id"] in covers:
+                        t["cover"] = covers[t["id"]]
+        store.save_game(game)
 
 
 def _ensure_guest(game: dict) -> None:
@@ -728,6 +770,7 @@ def game_start(body: GameStart | None = None):
             _ensure_guest(game)
         store.save_game(game)
     _pick_device()
+    _fill_round_covers()
     return _play_current()
 
 
@@ -929,6 +972,7 @@ def game_again():
         store.save_game(game)
     if need_device:
         _pick_device()
+    _fill_round_covers()
     return _play_current()
 
 

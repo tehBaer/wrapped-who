@@ -5,8 +5,12 @@ dispatcher in app.py picks this app by the port a connection arrived on, so
 the host's routes do not exist here at all. Funnel mounts it at /guess and
 Tailscale strips that prefix, so paths here are /<key>/...
 
-Nothing here calls Spotify, starts playback or shows the answer before
-Reveal. Every request needs the live game key; anything else, and any path
+Nothing here calls Spotify's API, starts playback or shows the answer
+before Reveal. The one outside fetch: a phone that pastes a public playlist
+link before the game starts makes the box read Spotify's public player page
+for it (public_playlist.py; accepted 2026-12-08, decision
+2026-12-08-wrapped-who-1) — lobby only, the phone's own name only,
+rate-limited per phone and per game. Every request needs the live game key; anything else, and any path
 not listed, is a 404 with an empty body.
 
 Never imports app.py at module level (app.py imports this module for the
@@ -17,6 +21,7 @@ dispatcher): `_app()` imports it lazily, so tests that monkeypatch
 from __future__ import annotations
 
 import collections
+import logging
 import os
 import secrets
 import threading
@@ -31,7 +36,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import game as g
 from . import guests
+from .public_playlist import PageUnreadable
 from .store import GAME_LOCK
+
+log = logging.getLogger("uvicorn.error")
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 COOKIE = "gw_guest"
@@ -41,6 +49,12 @@ RATE_LIMIT = 1200               # requests per address (a party shares one publi
 RATE_WINDOW = 60.0              # seconds
 JOINED = guests.JOINED           # set on players the guest page created ("I'm not on the list")
 RATE_MAX_ADDRESSES = 4096       # the rate map forgets the least recently seen address beyond this
+SONGS_PER_PHONE = 3             # page reads one name may start per SONGS_PHONE_WINDOW
+SONGS_PHONE_WINDOW = 60.0
+SONGS_PER_ADDRESS = 10          # ... and one address (a phone switching names; a party shares one)
+SONGS_PER_GAME = 60             # page reads all phones together may start per SONGS_GAME_WINDOW
+SONGS_GAME_WINDOW = 3600.0
+SONGS_MAX = 100                 # a Top Songs list, whole
 _PAGE_FILES = {"": "guest.html", "guest.js": "guest.js", "style.css": "style.css"}
 
 # Sent with every guest response. The key is in the URL, so no Referer may
@@ -86,10 +100,43 @@ _rate_lock = threading.Lock()
 _rate: collections.OrderedDict[str, collections.deque] = collections.OrderedDict()
 
 
+# "<key>", "<key> name <player>" and "<key> addr <address>" -> read times. Kept
+# in order of last use and bounded like _rate; an entry is made only for a
+# read that was allowed, so refused requests add nothing.
+_songs_reads: collections.OrderedDict[str, collections.deque] = collections.OrderedDict()
+
+
 def reset_rate_limit() -> None:
     """Forget every address's recent requests (tests call this per test)."""
     with _rate_lock:
         _rate.clear()
+        _songs_reads.clear()
+
+
+def _take_songs_read(key: str, pid: str, address: str, now: float) -> bool:
+    """Count one page read for this name, this address and the game; False
+    (and nothing counted) when any allowance is used up."""
+    limits = ((f"{key} name {pid}", SONGS_PER_PHONE, SONGS_PHONE_WINDOW),
+              (f"{key} addr {address}", SONGS_PER_ADDRESS, SONGS_PHONE_WINDOW),
+              (key, SONGS_PER_GAME, SONGS_GAME_WINDOW))
+    with _rate_lock:
+        for slot, cap, window in limits:
+            stamps = _songs_reads.get(slot)
+            if stamps is None:
+                continue
+            while stamps and now - stamps[0] >= window:
+                stamps.popleft()
+            if len(stamps) >= cap:
+                return False
+        for slot, cap, window in limits:
+            stamps = _songs_reads.get(slot)
+            if stamps is None:
+                stamps = _songs_reads[slot] = collections.deque()
+            _songs_reads.move_to_end(slot)
+            stamps.append(now)
+        while len(_songs_reads) > RATE_MAX_ADDRESSES:
+            _songs_reads.popitem(last=False)
+        return True
 
 
 def _address(scope) -> str:
@@ -226,6 +273,10 @@ class Join(BaseModel):
 class Guess(BaseModel):
     round: int
     pick: str
+
+
+class Songs(BaseModel):
+    link: str
 
 
 def _live_game(key: str) -> dict:
@@ -367,6 +418,68 @@ def guess(key: str, body: Guess, request: Request):
             g.record_guess(game, pid, body.round, body.pick)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
+        now = _now()
+        guests.touch(game, now)
+        _store().save_game(game)
+        return guests.guest_view(game, pid, now)
+
+
+_SONGS_CLOSED = "the game has started — songs can only change before it starts"
+_SONGS_HOSTS = "the host added your songs — ask the host to change them"
+_SONGS_UNREADABLE = ("couldn't read that playlist — check that it's public on Spotify, "
+                     "or send the link to the host")
+
+
+@guest_app.post("/{key}/api/songs")
+def set_songs(key: str, body: Songs, request: Request):
+    """The phone's own songs, from the link to a public playlist (their Your
+    Top Songs 2026). Before the game starts only, and only on a name with no
+    songs or with songs a phone set: a list the host added (a friend's real
+    Wrapped) can't be replaced by whoever claims the name. No Spotify API
+    call: covers come on the host's Start."""
+    parsed = g.parse_paste(body.link[:500])
+    if len(parsed["playlists"]) != 1 or parsed["tracks"] or parsed["queries"]:
+        raise HTTPException(422, "paste the link to a Spotify playlist (Share → Copy link)")
+    playlist_id = parsed["playlists"][0]
+    with GAME_LOCK:
+        game = _live_game(key)
+        pid = _player(game, request)
+        if pid is None:
+            raise HTTPException(409, "pick who you are first")
+        if game["rounds"]:
+            raise HTTPException(409, _SONGS_CLOSED)
+        if not guests.songs_settable(game["players"][pid]):
+            raise HTTPException(409, _SONGS_HOSTS)
+    if not _take_songs_read(key, pid, _address(request.scope), _now()):
+        raise HTTPException(429, "too many links at once — try again in a minute")
+    # The fetch runs with no lock held: a slow page never stalls the game.
+    try:
+        raws = _app().page_reader(playlist_id)
+    except PageUnreadable as exc:
+        log.info("guest songs: public page of %s unreadable: %s", playlist_id, exc)
+        raws = []
+    except Exception:  # an unofficial page: whatever it does, say so plainly
+        log.exception("guest songs: public page of %s broke the reader", playlist_id)
+        raws = []
+    tracks: list[dict] = []
+    seen: set[str] = set()
+    for raw in raws:
+        track = g.track_from_item({"item": raw})
+        if track and track["id"] not in seen and len(tracks) < SONGS_MAX:
+            seen.add(track["id"])
+            tracks.append(track)
+    if not tracks:
+        raise HTTPException(422, _SONGS_UNREADABLE)
+    with GAME_LOCK:
+        game = _live_game(key)
+        if _player(game, request) != pid:
+            raise HTTPException(409, "pick who you are first")
+        if game["rounds"]:
+            raise HTTPException(409, _SONGS_CLOSED)
+        player = game["players"][pid]
+        if not guests.songs_settable(player):
+            raise HTTPException(409, _SONGS_HOSTS)
+        player.update({"tracks": tracks, "covers_pending": True, "from_phone": True})
         now = _now()
         guests.touch(game, now)
         _store().save_game(game)

@@ -40,7 +40,14 @@ reach the network.
   takes the other two pages offline (happened 2026-12-07, about a minute).
   Opened 2026-12-07 with Bjørn's yes (decision `2026-12-07-wrapped-who-1`).
 - The guest app (`wrapped_who/guest_app.py`) has **no host routes by
-  design** and makes no Spotify calls. Every host route answers 404 on the
+  design** and makes no Spotify API calls. One exception, accepted
+  2026-12-08 (decision `2026-12-08-wrapped-who-1`): before the game starts,
+  a phone may set its own name's songs from a public playlist link
+  (`POST /<key>/api/songs`), which makes the box read Spotify's public
+  player page. Only the phone's own name, only while there are no rounds,
+  never over a list the host added (`guests.songs_settable`); 3 a minute
+  per name, 10 per address, 60 per game an hour, in a bounded map. Covers for those songs are
+  looked up on the host's Start, never from the guest port. Every host route answers 404 on the
   guest port; the port a connection arrived on decides, never a header.
   Keep it that way: nothing on 8806 may start playback, read Spotify or
   reach the host's setup.

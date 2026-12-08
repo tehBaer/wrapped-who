@@ -51,6 +51,26 @@ his own account and pasted the copy. That took too long at the last party.
 - README and CLAUDE.md wording. The "don't fix it with links to friends'
   playlists" line now means "not through the API".
 
+## Addendum, same day: guests paste their own link
+
+Bjørn asked for friends to paste their own playlist link on their phones,
+and said yes after a heads-up (decision `2026-12-08-wrapped-who-1`).
+`POST /<key>/api/songs` on the guest app:
+
+- only before the game starts (no rounds), and only for the name the phone
+  holds; it replaces that name's list, but only a list with no songs or one
+  a phone set: a list the host added can't be replaced by whoever claims
+  the name (review finding);
+- 3 page reads per name a minute, 10 per address a minute (so switching
+  names doesn't escape it), 60 per game an hour; a refused request adds
+  nothing to the rate map, which is bounded;
+- a host's re-Read of the shared playlist keeps songs a phone set;
+- no Spotify API call from the guest port: the songs are stored with no
+  cover, and the player is marked `covers_pending`. On the host's Start and
+  Play again, the songs that will play are looked up (one call per 50), and
+  each gets its cover or "" so it's never asked twice;
+- the host's roster says "added from a phone".
+
 ## Unverified
 
 Tested on two of Spotify's own public playlists (50 and 100 of 150 songs

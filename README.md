@@ -32,7 +32,10 @@ screen or on their own phones.
      ("14 of 20 right"). Then **Next**.
    - **Own phones**: a lobby opens first, with a QR code and a link (Copy /
      Share). Guests open it on their own phones, pick their name (or "I'm
-     not on the list" and type one), and wait. Tap your own name under
+     not on the list" and type one), and wait. Before you tap Play, each phone can also bring its own
+     songs: **Your songs** takes the link to their playlist (Your Top Songs
+     2026 → Share → Copy link), and your roster shows them "added from a
+     phone". Tap your own name under
      "I am:" to play from your phone too. When the room is in, tap **Play**
      (or **Back** to the setup; the link and the joined phones stay).
      Each round, everyone taps a guess on their own phone ("5 of 7 have
@@ -62,6 +65,11 @@ screen or on their own phones.
   Next 10 seconds later. It runs on the host's open page, so keep it open.
 - **Free all names** (in the lobby and under **Guests**) sends every phone
   back to "Who are you?", so everyone picks again.
+- **Your songs** on a phone works only before Play, only for the name
+  that phone holds, and never over a list you added (a phone can't replace
+  a friend's real songs by claiming their name). 3 links a minute per name,
+  10 per internet address, 60 an hour for the whole game. The phone never makes Spotify calls; covers for its songs are
+  looked up when you tap Play (one call per 50 songs that will play).
 
 ## Run
 

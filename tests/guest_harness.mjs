@@ -244,5 +244,26 @@ const viewA = { ...round, my_guess: null };
   check("S1 reveal: Scores heading and all seven players", h.includes(">Scores<") && (h.match(/<li>P\d/g) || []).length === 7);
 }
 
+{ // before the game: the phone brings its own songs as a playlist link
+  const base = { ...round, phase: "lobby", my_guess: null };
+  const none = guestHtml({ ...base, songs: 0 });
+  check("L1 no songs yet: the paste box and Add my songs", none.includes('id="song-link"')
+    && none.includes('data-action="set-songs"') && none.includes("Add my songs"));
+  const some = guestHtml({ ...base, songs: 100 });
+  check("L1 with songs: the count and Change, no box", some.includes("You have 100 songs")
+    && some.includes('data-action="change-songs"') && !some.includes('id="song-link"'));
+  const locked = guestHtml({ ...base, songs: 10, songs_locked: true });
+  check("L1 a list the host added: no Change", !locked.includes("change-songs") && locked.includes("The host added them"));
+  check("L1 Change opens the box", guestHtml({ ...base, songs: 100 }, { changing: true }).includes('id="song-link"'));
+  check("L1 no songs field (game running): no songs card", !guestHtml(base).includes("Your songs"));
+  check("L1 never in a round", !guestHtml({ ...round, songs: 0 }).includes("song-link"));
+  const t = boot();
+  const keys = t.listeners.keydown;
+  t.lc.document.getElementById = (id) => (id === "song-link" ? { value: " https://open.spotify.com/playlist/x " } : id === "app" ? t.app : null);
+  keys[0]({ key: "Enter", target: { id: "song-link" }, preventDefault() {} }); await tick();
+  check("L2 Enter in the link box posts the link", t.calls.length === 1 && t.calls[0].url === "api/songs"
+    && JSON.parse(t.calls[0].opts.body).link === "https://open.spotify.com/playlist/x");
+}
+
 console.log(failures ? `${failures} failing` : "all checks passed");
 process.exit(failures ? 1 : 0);
