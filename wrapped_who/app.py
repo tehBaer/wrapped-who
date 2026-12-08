@@ -29,6 +29,8 @@ from pydantic import BaseModel
 
 from . import game as g
 from . import guests
+from . import public_playlist
+from .public_playlist import PageUnreadable
 from .guest_app import guest_app
 from .spotify import DAILY_CAP, REDIRECT_URI, AuthNeeded, Cooldown, Spotify, SpotifyError
 from .store import GAME_LOCK, Store
@@ -369,6 +371,7 @@ def copy_playlist_ids(playlist_id: str, limit: int) -> list[str]:
 
 
 copier = copy_playlist_ids  # tests swap in a fake
+page_reader = public_playlist.playlist_tracks  # tests swap in a fake; never the network
 
 
 class PlayerAdd(BaseModel):
@@ -416,18 +419,46 @@ def player_add(body: PlayerAdd):
         keep_entry({"item": raw})
 
     if only_playlist:
-        # The host's own copy of a friend's list (e.g. Your Top Songs 2026,
-        # duplicated into his account): the API reads his own playlists,
-        # never other people's. One call; the first songs in list order.
+        playlist_id = parsed["playlists"][0]
+        # Any public playlist, a friend's own Top Songs included: Spotify's
+        # public player page lists its songs (public_playlist.py). No quota.
         try:
-            entries = sp.playlist_items(parsed["playlists"][0], max_pages=1)
-        except SpotifyError as exc:
-            if exc.status in (403, 404):
-                raise HTTPException(400, "can't read that playlist — duplicate it into your own "
-                                         "Spotify first, then paste the link of your copy")
-            raise
-        for entry in entries:
-            keep_entry(entry)
+            page = page_reader(playlist_id)
+        except PageUnreadable as exc:
+            log.info("public page of playlist %s unreadable: %s", playlist_id, exc)
+            page = []
+        except Exception:  # an unofficial page: whatever it does, fall back
+            log.exception("public page of playlist %s broke the reader", playlist_id)
+            page = []
+        if page:
+            page_ids: list[str] = []
+            for raw in page:
+                if raw["id"] not in page_ids:
+                    page_ids.append(raw["id"])
+            page_ids = page_ids[:limit]
+            # Covers (and exact names) from the catalogue lookup, 50 per call.
+            # Best effort: when it is refused or resting, the page's data stands.
+            exact: dict[str, dict] = {}
+            try:
+                exact = {t["id"]: t for t in sp.tracks_by_ids(page_ids) if t.get("id")}
+            except (SpotifyError, Cooldown, AuthNeeded) as exc:
+                log.info("cover lookup for playlist %s skipped: %s", playlist_id, exc)
+            by_id = {raw["id"]: raw for raw in page}
+            for track_id in page_ids:
+                keep(exact.get(track_id) or by_id[track_id])
+        else:
+            # The page didn't help (private, empty, or Spotify changed it): the
+            # API reads the host's own playlists, never other people's. One call.
+            try:
+                entries = sp.playlist_items(playlist_id, max_pages=1)
+            except SpotifyError as exc:
+                if exc.status in (403, 404):
+                    raise HTTPException(400, "can't read that playlist — check that it's public on "
+                                             "Spotify, or duplicate it into your own Spotify and "
+                                             "paste the link of your copy")
+                raise
+            for entry in entries:
+                keep_entry(entry)
         if not found:
             raise HTTPException(400, "that playlist has no songs the game can play")
     if parsed["tracks"]:

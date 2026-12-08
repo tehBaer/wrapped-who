@@ -28,3 +28,16 @@ def store(tmp_path):
     from wrapped_who.store import Store
 
     return Store(str(tmp_path / "data"))
+
+
+@pytest.fixture(autouse=True)
+def no_public_page(monkeypatch):
+    # No test may reach open.spotify.com: Add's public-page read fails by
+    # default (as an unreadable page would), so a playlist link falls back to
+    # the API read. Tests of the page path swap in their own reader.
+    import wrapped_who.app as appmod
+    from wrapped_who.public_playlist import PageUnreadable
+
+    def unreadable(playlist_id):
+        raise PageUnreadable("no network in tests")
+    monkeypatch.setattr(appmod, "page_reader", unreadable)

@@ -11,11 +11,14 @@ screen or on their own phones.
    own. Copy the link to your friends; each adds their Wrapped top songs.
 3. **Read playlist** — the roster fills in, grouped by who added what.
    Rename anyone whose Spotify name is cryptic.
-   Or skip the shared playlist: **Add a friend** with the link of a
-   playlist *you* own — e.g. their Your Top Songs 2026 duplicated into your
-   account — and the whole list is kept. Spotify won't let the
-   app read other people's playlists, so paste your copy, not theirs. Song
-   links or titles, one per line, work too.
+   Or skip the shared playlist: **Add a friend** with the link of any
+   public playlist — their own Your Top Songs 2026, straight from Share →
+   Copy link — and the whole list (up to 100) is kept. The app reads
+   Spotify's public player page for it, which costs no API calls; covers
+   come from one lookup per 50 songs. If that page can't be read (a private
+   playlist, or Spotify changed the page), your own playlists still work
+   the old way, so duplicating theirs into your account is the fallback.
+   Song links or titles, one per line, work too.
 4. **Which songs** (on the Start card and in the lobby): a slider with two
    handles picks the stretch of every list that plays — songs 1 to 10 by
    default, or say the 5th to the 15th. Then **play all of them**, or **some

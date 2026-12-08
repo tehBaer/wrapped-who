@@ -17,8 +17,14 @@ reach the network.
   copy it in.
 - Development Mode wall (measured by playlistener 2026-08-16): the items of
   a playlist owned by someone else answer 403. That is why the app creates
-  the playlist and reads `added_by`. Do not "fix" it with links to friends'
-  playlists.
+  the playlist and reads `added_by`. Do not "fix" it with API reads of
+  friends' playlists. Friends' playlists come in through Spotify's public
+  player page instead (`wrapped_who/public_playlist.py`, decided 2026-12-08,
+  spec `docs/superpowers/specs/2026-12-08-public-playlist-page-design.md`):
+  a web page, not the API, fetched only when the host taps Add, never from
+  the guest port. It is unofficial; when it changes, Add falls back to the
+  API read of the host's own playlists. No test may fetch it: the conftest
+  swaps the reader out.
 - Server: `systemctl --user restart wrapped-who`, loopback `:8805`, tailnet
   `https://mbp.tail916fc5.ts.net:10805`. Tests: `.venv/bin/pytest -q`,
   `node tests/ui_harness.mjs` and `node tests/guest_harness.mjs`, all green

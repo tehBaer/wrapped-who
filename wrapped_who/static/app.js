@@ -210,9 +210,9 @@ function setupHtml(st, isBusy) {
   const summary = a ? `<p class="muted">${esc(a.name)} · ${a.found} found${a.unmatched.length ? ` · not found: ${esc(a.unmatched.join(", "))}` : ""}</p>` : "";
   const add = `<div class="card"><h2>Add a friend</h2>
     <input type="text" id="friend-name" placeholder="Their name" autocomplete="off">
-    <textarea id="friend-text" rows="5" placeholder="Paste the link of your copy of their playlist — or their songs, one per line (links or titles)"></textarea>
+    <textarea id="friend-text" rows="5" placeholder="Paste the link to their playlist (e.g. their Your Top Songs 2026) — or their songs, one per line (links or titles)"></textarea>
     <button class="primary" data-action="add" ${isBusy ? "disabled" : ""}>Add their songs</button>
-    <p class="muted">A playlist link keeps the whole list; "Which songs" below picks the part that plays. Titles are searched, about a call each.</p>${summary}</div>`;
+    <p class="muted">Any public playlist works, theirs too (up to 100 songs). A playlist link keeps the whole list; "Which songs" below picks the part that plays. Titles are searched, about a call each.</p>${summary}</div>`;
   const ready = ids.filter((u) => g.players[u].tracks.length).length >= 2 && !isBusy;
   // Two ways to play: one screen starts now; own phones opens the lobby first.
   const start = `<div class="card"><h2>Start game</h2>

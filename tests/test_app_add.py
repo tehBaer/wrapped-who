@@ -163,3 +163,118 @@ def test_titles_are_searched_only_up_to_the_end_of_the_games_stretch(client):
     r = c.post("/api/players/add", json={"name": "Ola", "text": "Roundabout Yes\nClose to the Edge"})
     assert [t["id"] for t in r.json()["game"]["players"]["paste:ola"]["tracks"]] == [A]
     assert fake.calls == [("search_track", "Roundabout Yes")]
+
+
+# ---- any public playlist, through Spotify's public player page -------------
+
+def page_raws(n_from, n_to):
+    """What public_playlist.playlist_tracks returns: raw tracks, no covers."""
+    return [{"id": f"t{n:021d}", "uri": f"spotify:track:t{n:021d}", "name": f"Page song {n}",
+             "artists": [{"name": "Page artist"}], "duration_ms": 1000, "album": {"images": []}}
+            for n in range(n_from, n_to + 1)]
+
+
+def reader_of(raws, seen=None):
+    def read(playlist_id):
+        if seen is not None:
+            seen.append(playlist_id)
+        return [dict(r) for r in raws]
+    return read
+
+
+def test_friends_playlist_is_read_from_the_public_page_and_covers_looked_up(client, monkeypatch):
+    c, fake = client
+    seen = []
+    monkeypatch.setattr(appmod, "page_reader", reader_of(page_raws(1, 12), seen))
+    fake.catalog = {f"t{n:021d}": raw(f"t{n:021d}", f"Api song {n}") for n in (1, 2)}
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"https://open.spotify.com/playlist/{PL}?si=x"})
+    assert r.status_code == 200
+    assert seen == [PL]
+    tracks = appmod.store.game()["players"]["paste:kari"]["tracks"]
+    assert [t["id"] for t in tracks] == [f"t{n:021d}" for n in range(1, 13)]
+    # Songs the lookup answered for are exact (cover included); the rest keep the page's data.
+    assert tracks[0]["title"] == "Api song 1" and tracks[0]["cover"] == f"https://i/t{1:021d}"
+    assert tracks[2] == {"id": f"t{3:021d}", "uri": f"spotify:track:t{3:021d}", "title": "Page song 3",
+                         "artists": ["Page artist"], "cover": None, "duration_ms": 1000}
+    assert r.json()["added"]["found"] == 12
+    # No API read of the playlist: that would be refused for a friend's list.
+    assert fake.calls == [("tracks_by_ids", tuple(f"t{n:021d}" for n in range(1, 13)))]
+
+
+@pytest.mark.parametrize("failure", ["refused", "cooldown"])
+def test_page_songs_are_kept_when_the_cover_lookup_fails(client, monkeypatch, failure):
+    from wrapped_who.spotify import Cooldown, SpotifyError
+    c, fake = client
+    monkeypatch.setattr(appmod, "page_reader", reader_of(page_raws(1, 3)))
+
+    def lookup(ids):
+        fake.calls.append(("tracks_by_ids", tuple(ids)))
+        if failure == "cooldown":
+            raise Cooldown("in Spotify cooldown (~1h left)")
+        raise SpotifyError(403, "Forbidden")
+    fake.tracks_by_ids = lookup
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:playlist:{PL}"})
+    assert r.status_code == 200
+    tracks = appmod.store.game()["players"]["paste:kari"]["tracks"]
+    assert [t["title"] for t in tracks] == ["Page song 1", "Page song 2", "Page song 3"]
+    assert all(t["cover"] is None for t in tracks)
+
+
+def test_page_list_is_capped_at_100_and_duplicates_collapse(client, monkeypatch):
+    c, fake = client
+    raws = page_raws(1, 120)
+    raws.insert(1, dict(raws[0]))
+    monkeypatch.setattr(appmod, "page_reader", reader_of(raws))
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:playlist:{PL}"})
+    tracks = appmod.store.game()["players"]["paste:kari"]["tracks"]
+    assert [t["id"] for t in tracks] == [f"t{n:021d}" for n in range(1, 101)]
+    assert fake.calls == [("tracks_by_ids", tuple(f"t{n:021d}" for n in range(1, 101)))]
+    assert r.json()["added"]["found"] == 100
+
+
+def test_empty_public_page_falls_back_to_the_api_read(client, monkeypatch):
+    c, fake = client
+    monkeypatch.setattr(appmod, "page_reader", reader_of([]))
+    fake.items = [{"item": raw(A, "Roundabout")}]
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:playlist:{PL}"})
+    assert r.status_code == 200
+    assert fake.calls == [("playlist_items", PL)]
+
+
+def test_neither_page_nor_api_says_make_it_public_or_duplicate_it(client):
+    # The default reader (conftest) finds the page unreadable; the API refuses.
+    from wrapped_who.spotify import SpotifyError
+    c, fake = client
+
+    def refused(playlist_id, max_pages=5):
+        raise SpotifyError(403, "Forbidden")
+    fake.playlist_items = refused
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:playlist:{PL}"})
+    assert r.status_code == 400
+    detail = r.json()["detail"].lower()
+    assert "public" in detail and "duplicate" in detail
+
+
+def test_a_reader_that_breaks_unexpectedly_still_falls_back(client, monkeypatch):
+    c, fake = client
+
+    def broken(playlist_id):
+        raise RuntimeError("page changed in a way nobody foresaw")
+    monkeypatch.setattr(appmod, "page_reader", broken)
+    fake.items = [{"item": raw(A, "Roundabout")}]
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:playlist:{PL}"})
+    assert r.status_code == 200
+    assert fake.calls == [("playlist_items", PL)]
+
+
+def test_page_songs_are_kept_when_the_sign_in_needs_renewing(client, monkeypatch):
+    from wrapped_who.spotify import AuthNeeded
+    c, fake = client
+    monkeypatch.setattr(appmod, "page_reader", reader_of(page_raws(1, 2)))
+
+    def lookup(ids):
+        raise AuthNeeded("sign in to Spotify first")
+    fake.tracks_by_ids = lookup
+    r = c.post("/api/players/add", json={"name": "Kari", "text": f"spotify:playlist:{PL}"})
+    assert r.status_code == 200
+    assert len(appmod.store.game()["players"]["paste:kari"]["tracks"]) == 2
